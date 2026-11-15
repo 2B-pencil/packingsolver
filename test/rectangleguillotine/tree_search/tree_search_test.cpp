@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 #include <boost/filesystem.hpp>
+#include <numeric>
 
 using namespace packingsolver;
 using namespace packingsolver::rectangleguillotine;
