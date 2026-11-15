@@ -1297,7 +1297,7 @@ const packingsolver::box::TreeSearchOutput packingsolver::box::tree_search(
                     // it only proves the infeasibility without them, and
                     // the value of its best solution is a bound even if
                     // they make it infeasible.
-                    Output bounds(instance);
+                    packingsolver::box::Output bounds(instance);
                     if (!solution.feasible_without_unmodeled_constraints()) {
                         // For every non-Knapsack objective (Feasibility
                         // included), 'copies_min' defaults to 'copies', so
