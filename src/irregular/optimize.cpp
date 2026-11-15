@@ -224,6 +224,7 @@ void optimize_onedimensional_bound(
     onedim_trivial_bound_parameters.timer = parameters.timer;
     onedim_trivial_bound_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
     onedim_trivial_bound_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
+    onedim_trivial_bound_parameters.optimization_mode = onedim_parameters.optimization_mode;
     // With many item types, solving the onedimensional instance may take a
     // long time (e.g. column generation), so only its trivial bound is
     // computed.
@@ -929,6 +930,11 @@ void optimize_benders_decomposition(
         = parameters.not_anytime_benders_decomposition_number_of_iterations;
     bd_parameters.subproblem_queue_size
         = parameters.benders_decomposition_subproblem_tree_search_queue_size;
+    bd_parameters.bottom_up_maximum_number_of_subproblem_solves
+        = parameters.benders_decomposition_bottom_up_maximum_number_of_subproblem_solves;
+    bd_parameters.bottom_up_maximum_number_of_cuts
+        = parameters.benders_decomposition_bottom_up_maximum_number_of_cuts;
+    bd_parameters.use_lifting = parameters.benders_decomposition_use_lifting;
     // In 'Exact' mode, the tree search on relative positions is used so that
     // the cuts are proven.
     bd_parameters.subproblem_use_tree_search_relative_positions
@@ -958,6 +964,7 @@ void optimize_tree_search_relative_positions(
     tsrp_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
     if (parameters.optimization_mode == OptimizationMode::NotAnytimeSequential)
         tsrp_parameters.number_of_threads = 1;
+    tsrp_parameters.growing_subsets = parameters.tree_search_relative_positions_growing_subsets;
     tsrp_parameters.new_solution_callback = [&algorithm_formatter](
             const irregular::Output& output) {
         algorithm_formatter.update_solution(
@@ -1045,6 +1052,44 @@ ItemPos max_number_of_items_in_bin(const Instance& instance)
         }
     }
     return number_of_items;
+}
+
+/**
+ * Compute the mean number of items in an x (resp. y) section of the (single)
+ * bin of the instance: a full-height (resp. full-width) strip as wide (resp.
+ * as tall) as the mean item, that is, the height (resp. width) of the bin
+ * divided by the mean height (resp. width) of the bounding boxes of the
+ * items. Only the copies which are not fixed are counted.
+ */
+void compute_mean_numbers_of_items_in_sections(
+        const Instance& instance,
+        double& mean_number_of_items_in_x_section,
+        double& mean_number_of_items_in_y_section)
+{
+    double total_item_width = 0.0;
+    double total_item_height = 0.0;
+    ItemPos number_of_items = 0;
+    for (ItemTypeId item_type_id = 0;
+            item_type_id < instance.number_of_item_types();
+            ++item_type_id) {
+        const ItemType& item_type = instance.item_type(item_type_id);
+        ItemPos copies = item_type.copies - item_type.copies_fixed;
+        if (copies <= 0)
+            continue;
+        AxisAlignedBoundingBox aabb = item_type.compute_min_max();
+        total_item_width += copies * (aabb.x_max - aabb.x_min);
+        total_item_height += copies * (aabb.y_max - aabb.y_min);
+        number_of_items += copies;
+    }
+    mean_number_of_items_in_x_section = 0.0;
+    mean_number_of_items_in_y_section = 0.0;
+    if (number_of_items == 0)
+        return;
+    const AxisAlignedBoundingBox& bin_aabb = instance.bin_type(0).aabb_orig;
+    mean_number_of_items_in_x_section = (bin_aabb.y_max - bin_aabb.y_min)
+        / (total_item_height / number_of_items);
+    mean_number_of_items_in_y_section = (bin_aabb.x_max - bin_aabb.x_min)
+        / (total_item_width / number_of_items);
 }
 
 /**
@@ -1265,6 +1310,25 @@ packingsolver::irregular::Output packingsolver::irregular::optimize(
                 = !periodic_packing_runnable
                 || max_number_of_items_in_bin(instance)
                     < parameters.periodic_packing_max_items_threshold;
+            // When many items fit in both an x section and a y section of
+            // the bin, the number of insertions of a node of
+            // 'tree_search' may be large, and its search may then stay
+            // shallow: run 'tree_search_maximal_spaces' instead.
+            if (use_tree_search
+                    && (instance.objective() == Objective::Knapsack
+                        || instance.objective() == Objective::Feasibility)) {
+                double mean_number_of_items_in_x_section = 0;
+                double mean_number_of_items_in_y_section = 0;
+                compute_mean_numbers_of_items_in_sections(
+                        instance,
+                        mean_number_of_items_in_x_section,
+                        mean_number_of_items_in_y_section);
+                if (mean_number_of_items_in_x_section > parameters.many_items_in_section_threshold
+                        && mean_number_of_items_in_y_section > parameters.many_items_in_section_threshold) {
+                    use_tree_search = false;
+                    use_tree_search_maximal_spaces = true;
+                }
+            }
             if (instance.objective() != Objective::Knapsack)
                 use_local_search_direct_trigonometry = true;
             // In 'Exact' mode, also run the algorithms which can prove

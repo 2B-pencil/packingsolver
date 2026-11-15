@@ -312,6 +312,8 @@ void bind_rectangleguillotine(nb::module_& m)
                 nb::arg("bin_type_id"), nb::arg("width"), nb::arg("height"))
         .def("add_bin_type_resource", &InstanceBuilder::add_bin_type_resource,
                 nb::arg("bin_type_id"), nb::arg("capacity"), nb::arg("penalize") = false, nb::arg("penalty") = 0.0)
+        .def("set_bin_type_resource_tolerance", &InstanceBuilder::set_bin_type_resource_tolerance,
+                nb::arg("bin_type_id"), nb::arg("resource_id"), nb::arg("tolerance"))
         .def("add_resource_consumption", &InstanceBuilder::add_resource_consumption,
                 nb::arg("bin_type_id"), nb::arg("resource_id"), nb::arg("item_type_id"), nb::arg("schedule"))
         .def("set_bin_types_infinite_x", &InstanceBuilder::set_bin_types_infinite_x)
@@ -494,6 +496,7 @@ void bind_rectangleguillotine(nb::module_& m)
         .def_rw("use_sequential_value_correction", &OptimizeParameters::use_sequential_value_correction)
         .def_rw("use_dichotomic_search", &OptimizeParameters::use_dichotomic_search)
         .def_rw("use_column_generation", &OptimizeParameters::use_column_generation)
+        .def_rw("use_benders_decomposition", &OptimizeParameters::use_benders_decomposition)
         .def_rw("tree_search_guides", &OptimizeParameters::tree_search_guides)
         .def_rw("many_items_in_bins_threshold", &OptimizeParameters::many_items_in_bins_threshold)
         .def_rw("many_items_in_bins_threshold_2", &OptimizeParameters::many_items_in_bins_threshold_2)

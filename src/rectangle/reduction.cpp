@@ -25,7 +25,10 @@ OptimizeParameters build_check_parameters(
     OptimizeParameters check_parameters;
     check_parameters.verbosity_level = 0;
     check_parameters.timer = parameters.timer;
-    check_parameters.optimization_mode = OptimizationMode::NotAnytimeDeterministic;
+    check_parameters.optimization_mode
+        = (parameters.optimization_mode == OptimizationMode::NotAnytimeSequential)?
+        OptimizationMode::NotAnytimeSequential:
+        OptimizationMode::NotAnytimeDeterministic;
     check_parameters.use_tree_search = true;
     check_parameters.not_anytime_tree_search_queue_size = parameters.subproblem_queue_size;
     check_parameters.fixed_items = fixed_items;
@@ -1534,7 +1537,7 @@ bool items_incompatible(
             = (schedule_1_ptr != nullptr)? *schedule_1_ptr: empty_schedule;
         const std::vector<double>& schedule_2
             = (schedule_2_ptr != nullptr)? *schedule_2_ptr: empty_schedule;
-        if (min_or_zero(schedule_1) + min_or_zero(schedule_2) > resource.capacity)
+        if (strictly_greater_resource(min_or_zero(schedule_1) + min_or_zero(schedule_2), resource.capacity, resource.tolerance))
             return true;
     }
 
@@ -1808,6 +1811,8 @@ Instance Reduction::reduction_to_instance(
 {
     InstanceBuilder instance_builder;
     instance_builder.set_objective(original_instance_->objective());
+    instance_builder.set_knapsack_goal(original_instance_->knapsack_goal());
+    instance_builder.set_knapsack_cutoff(original_instance_->knapsack_cutoff());
     instance_builder.set_parameters(original_instance_->parameters());
     instance_builder.set_original_instance(*original_instance_);
     instance_builder.set_feasibility_callback(original_instance_->feasibility_callback());

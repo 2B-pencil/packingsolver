@@ -109,6 +109,38 @@ ResourceId InstanceBuilder::add_bin_type_resource(
     return resource_id;
 }
 
+void InstanceBuilder::set_bin_type_resource_tolerance(
+        BinTypeId bin_type_id,
+        ResourceId resource_id,
+        double tolerance)
+{
+    if (bin_type_id < 0 || bin_type_id >= (BinTypeId)instance_.bin_types_.size()) {
+        throw std::invalid_argument(
+                FUNC_SIGNATURE + ": "
+                "invalid 'bin_type_id'; "
+                "bin_type_id: " + std::to_string(bin_type_id) + "; "
+                "instance_.bin_types_.size(): " + std::to_string(instance_.bin_types_.size()) + ".");
+    }
+
+    BinType& bin_type = instance_.bin_types_[bin_type_id];
+    if (resource_id < 0 || resource_id >= (ResourceId)bin_type.resources.size()) {
+        throw std::invalid_argument(
+                FUNC_SIGNATURE + ": "
+                "invalid 'resource_id'; "
+                "resource_id: " + std::to_string(resource_id) + "; "
+                "bin_type.resources.size(): " + std::to_string(bin_type.resources.size()) + ".");
+    }
+
+    if (tolerance < 0) {
+        throw std::invalid_argument(
+                FUNC_SIGNATURE + ": "
+                "invalid 'tolerance'; "
+                "tolerance: " + std::to_string(tolerance) + ".");
+    }
+
+    bin_type.resources[resource_id].tolerance = tolerance;
+}
+
 void InstanceBuilder::add_resource_consumption(
         BinTypeId bin_type_id,
         ResourceId resource_id,
@@ -175,11 +207,15 @@ BinTypeId InstanceBuilder::add_bin_type_from_original_instance(
             resource_id < bin_type.number_of_resources();
             ++resource_id) {
         const Resource& resource = bin_type.resource(resource_id);
-        add_bin_type_resource(
+        ResourceId new_resource_id = add_bin_type_resource(
                 bin_type_id,
                 resource.capacity,
                 resource.penalize,
                 resource.penalty);
+        set_bin_type_resource_tolerance(
+                bin_type_id,
+                new_resource_id,
+                resource.tolerance);
     }
     return bin_type_id;
 }
@@ -622,6 +658,14 @@ void InstanceBuilder::read_parameters(
         if (name == "objective") {
             Objective objective = read_enum<Objective>(value, name);
             set_objective(objective);
+        } else if (name == "bin_packing_goal") {
+            set_bin_packing_goal((BinPos)std::stol(value));
+        } else if (name == "knapsack_goal") {
+            set_knapsack_goal(std::stod(value));
+        } else if (name == "knapsack_cutoff") {
+            set_knapsack_cutoff(std::stod(value));
+        } else if (name == "variable_sized_bin_packing_goal") {
+            set_variable_sized_bin_packing_goal(std::stod(value));
         }
     }
 }
@@ -793,6 +837,14 @@ void InstanceBuilder::read(
         }
         set_objective(objective);
     }
+    if (j.contains("bin_packing_goal"))
+        set_bin_packing_goal(j["bin_packing_goal"]);
+    if (j.contains("knapsack_goal"))
+        set_knapsack_goal(j["knapsack_goal"]);
+    if (j.contains("knapsack_cutoff"))
+        set_knapsack_cutoff(j["knapsack_cutoff"]);
+    if (j.contains("variable_sized_bin_packing_goal"))
+        set_variable_sized_bin_packing_goal(j["variable_sized_bin_packing_goal"]);
 
     // Read bin types.
     for (const auto& json_bin_type: j["bin_types"]) {
@@ -820,6 +872,8 @@ void InstanceBuilder::read(
                 bool penalize = json_resource.value("penalize", false);
                 double penalty = json_resource.value("penalty", 0.0);
                 ResourceId resource_id = add_bin_type_resource(bin_type_id, capacity, penalize, penalty);
+                if (json_resource.contains("tolerance"))
+                    set_bin_type_resource_tolerance(bin_type_id, resource_id, json_resource["tolerance"]);
                 if (json_resource.contains("consumptions")) {
                     for (const auto& json_consumption: json_resource["consumptions"]) {
                         ItemTypeId item_type_id = json_consumption["item_type_id"];
@@ -926,6 +980,13 @@ void InstanceBuilder::resolve_item_types_unlimited_copies()
 
 Instance InstanceBuilder::build()
 {
+    // Compute the tolerances of the resources which haven't been set (see
+    // 'Resource::tolerance').
+    for (BinType& bin_type: instance_.bin_types_)
+        for (Resource& resource: bin_type.resources)
+            if (resource.tolerance < 0)
+                resource.tolerance = compute_resource_tolerance(resource.capacity);
+
     // Unlimited copies of the item types.
     resolve_item_types_unlimited_copies();
 

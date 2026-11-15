@@ -70,6 +70,83 @@ TEST(OneDimensional, ResourceConsumptionCopiedFromOriginalInstance)
             5.0);
 }
 
+TEST(OneDimensional, ResourceCapacityTolerance)
+{
+    // 0.1 + 0.2 is slightly greater than 0.3 in floating point arithmetic:
+    // the consumption doesn't exceed the capacity with the tolerance of the
+    // resource.
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::Knapsack);
+    packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(100);
+    packingsolver::ResourceId resource_id = instance_builder.add_bin_type_resource(bin_type_id, 0.3);
+    packingsolver::ItemTypeId item_type_id_1 = instance_builder.add_item_type(10);
+    instance_builder.add_resource_consumption(bin_type_id, resource_id, item_type_id_1, {0.1});
+    packingsolver::ItemTypeId item_type_id_2 = instance_builder.add_item_type(10);
+    instance_builder.add_resource_consumption(bin_type_id, resource_id, item_type_id_2, {0.2});
+    const Instance instance = instance_builder.build();
+    ASSERT_GT(0.1 + 0.2, 0.3);
+
+    SolutionBuilder solution_builder(instance);
+    packingsolver::BinPos bin_pos = solution_builder.add_bin(bin_type_id, 1);
+    solution_builder.add_item(bin_pos, item_type_id_1);
+    solution_builder.add_item(bin_pos, item_type_id_2);
+    Solution solution = solution_builder.build();
+    EXPECT_TRUE(solution.resource_feasible());
+    EXPECT_TRUE(solution.feasible());
+}
+
+TEST(OneDimensional, ResourceToleranceSetByUser)
+{
+    // With a tolerance of 0, 0.1 + 0.2 exceeds the capacity of 0.3. The
+    // tolerance is kept in the sub-instances and in the JSON files.
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::Knapsack);
+    packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(100);
+    packingsolver::ResourceId resource_id = instance_builder.add_bin_type_resource(bin_type_id, 0.3);
+    instance_builder.set_bin_type_resource_tolerance(bin_type_id, resource_id, 0.0);
+    packingsolver::ItemTypeId item_type_id_1 = instance_builder.add_item_type(10);
+    instance_builder.add_resource_consumption(bin_type_id, resource_id, item_type_id_1, {0.1});
+    packingsolver::ItemTypeId item_type_id_2 = instance_builder.add_item_type(10);
+    instance_builder.add_resource_consumption(bin_type_id, resource_id, item_type_id_2, {0.2});
+    const Instance instance = instance_builder.build();
+    EXPECT_EQ(instance.bin_type(bin_type_id).resource(resource_id).tolerance, 0.0);
+
+    SolutionBuilder solution_builder(instance);
+    packingsolver::BinPos bin_pos = solution_builder.add_bin(bin_type_id, 1);
+    solution_builder.add_item(bin_pos, item_type_id_1);
+    solution_builder.add_item(bin_pos, item_type_id_2);
+    Solution solution = solution_builder.build();
+    EXPECT_FALSE(solution.resource_feasible());
+
+    InstanceBuilder sub_instance_builder;
+    sub_instance_builder.set_original_instance(instance);
+    packingsolver::BinTypeId sub_bin_type_id = sub_instance_builder.add_bin_type_from_original_instance(bin_type_id);
+    const Instance sub_instance = sub_instance_builder.build();
+    EXPECT_EQ(sub_instance.bin_type(sub_bin_type_id).resource(0).tolerance, 0.0);
+
+    fs::path path = fs::temp_directory_path() / fs::unique_path();
+    std::string json_path = path.string() + ".json";
+    instance.write(json_path, packingsolver::InstanceFormat::Json);
+    InstanceBuilder read_instance_builder;
+    read_instance_builder.read(json_path);
+    const Instance read_instance = read_instance_builder.build();
+    fs::remove(json_path);
+    EXPECT_EQ(read_instance.bin_type(0).resource(0).tolerance, 0.0);
+}
+
+TEST(OneDimensional, ResourceToleranceComputed)
+{
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::Knapsack);
+    packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(100);
+    instance_builder.add_bin_type_resource(bin_type_id, 10.0);
+    instance_builder.add_bin_type_resource(bin_type_id, 0.0);
+    instance_builder.add_item_type(10);
+    const Instance instance = instance_builder.build();
+    EXPECT_DOUBLE_EQ(instance.bin_type(bin_type_id).resource(0).tolerance, 1e-8);
+    EXPECT_DOUBLE_EQ(instance.bin_type(bin_type_id).resource(1).tolerance, 1e-9);
+}
+
 TEST(OneDimensional, WriteCsvRoundTrip)
 {
     InstanceBuilder instance_builder;
@@ -376,4 +453,241 @@ TEST(Onedimensional, InstanceBuilderCropBinType)
     Instance instance = instance_builder.build();
 
     EXPECT_EQ(instance.bin_type(bin_type_id).length, 60);
+}
+
+TEST(OneDimensional, BinPackingGoal)
+{
+    // 6 items of length 1 in bins of length 10, at most 2 items per bin (a
+    // resource): the optimal number of bins is 3, while the length bound is
+    // 1. With a goal of 3, the MILP starts its search at 3 bins, and stops
+    // with a solution reaching the goal.
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::BinPacking);
+    packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(10);
+    instance_builder.set_bin_type_copies(bin_type_id, 6);
+    packingsolver::ResourceId resource_id = instance_builder.add_bin_type_resource(bin_type_id, 2);
+    packingsolver::ItemTypeId item_type_id = instance_builder.add_item_type(1);
+    instance_builder.set_item_type_copies(item_type_id, 6);
+    instance_builder.add_resource_consumption(bin_type_id, resource_id, item_type_id, {1.0});
+    instance_builder.set_bin_packing_goal(3);
+    const Instance instance = instance_builder.build();
+    EXPECT_EQ(instance.bin_packing_goal(), 3);
+
+    OptimizeParameters optimize_parameters;
+    optimize_parameters.verbosity_level = 0;
+    optimize_parameters.optimization_mode = packingsolver::OptimizationMode::NotAnytimeSequential;
+    optimize_parameters.use_milp_assignment = true;
+    Output output = optimize(instance, optimize_parameters);
+    EXPECT_EQ(output.solution_pool.best().number_of_bins(), 3);
+    EXPECT_TRUE(output.is_proven_optimal());
+}
+
+TEST(OneDimensional, BinPackingGoalUnreachable)
+{
+    // Same instance with a goal of 2, which can't be reached: the MILP proves
+    // that 2 bins are infeasible, and the search continues to the optimal
+    // solution with 3 bins.
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::BinPacking);
+    packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(10);
+    instance_builder.set_bin_type_copies(bin_type_id, 6);
+    packingsolver::ResourceId resource_id = instance_builder.add_bin_type_resource(bin_type_id, 2);
+    packingsolver::ItemTypeId item_type_id = instance_builder.add_item_type(1);
+    instance_builder.set_item_type_copies(item_type_id, 6);
+    instance_builder.add_resource_consumption(bin_type_id, resource_id, item_type_id, {1.0});
+    instance_builder.set_bin_packing_goal(2);
+    const Instance instance = instance_builder.build();
+
+    OptimizeParameters optimize_parameters;
+    optimize_parameters.verbosity_level = 0;
+    optimize_parameters.optimization_mode = packingsolver::OptimizationMode::NotAnytimeSequential;
+    optimize_parameters.use_milp_assignment = true;
+    Output output = optimize(instance, optimize_parameters);
+    EXPECT_EQ(output.bin_packing_bound, 3);
+    EXPECT_EQ(output.solution_pool.best().number_of_bins(), 3);
+    EXPECT_TRUE(output.is_proven_optimal());
+}
+
+namespace
+{
+
+/**
+ * Knapsack instance: a bin of length 10, items of lengths 6, 5 and 5 (profit
+ * equal to the length). The optimal profit is 10 (the two items of length
+ * 5).
+ */
+Instance knapsack_goal_instance(packingsolver::Profit knapsack_goal)
+{
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::Knapsack);
+    instance_builder.add_bin_type(10);
+    instance_builder.add_item_type(6);
+    packingsolver::ItemTypeId item_type_id = instance_builder.add_item_type(5);
+    instance_builder.set_item_type_copies(item_type_id, 2);
+    instance_builder.set_knapsack_goal(knapsack_goal);
+    return instance_builder.build();
+}
+
+/**
+ * Variable-sized bin packing instance: items of lengths 6 and 4, a bin type
+ * of length 10 and cost 10, and a bin type of length 6 and cost 7. The
+ * optimal cost is 10 (both items in a bin of length 10).
+ */
+Instance variable_sized_bin_packing_goal_instance(packingsolver::Profit goal)
+{
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::VariableSizedBinPacking);
+    packingsolver::BinTypeId bin_type_id_1 = instance_builder.add_bin_type(10);
+    instance_builder.set_bin_type_cost(bin_type_id_1, 10);
+    instance_builder.set_bin_type_copies(bin_type_id_1, 2);
+    packingsolver::BinTypeId bin_type_id_2 = instance_builder.add_bin_type(6);
+    instance_builder.set_bin_type_cost(bin_type_id_2, 7);
+    instance_builder.set_bin_type_copies(bin_type_id_2, 2);
+    instance_builder.add_item_type(6);
+    instance_builder.add_item_type(4);
+    instance_builder.set_variable_sized_bin_packing_goal(goal);
+    return instance_builder.build();
+}
+
+OptimizeParameters goal_optimize_parameters()
+{
+    OptimizeParameters optimize_parameters;
+    optimize_parameters.verbosity_level = 0;
+    optimize_parameters.optimization_mode = packingsolver::OptimizationMode::NotAnytimeSequential;
+    optimize_parameters.use_milp_assignment = true;
+    return optimize_parameters;
+}
+
+}
+
+TEST(OneDimensional, KnapsackGoal)
+{
+    // The goal is reached: the search stops with a solution reaching it.
+    const Instance instance = knapsack_goal_instance(10);
+    EXPECT_EQ(instance.knapsack_goal(), 10);
+    Output output = optimize(instance, goal_optimize_parameters());
+    EXPECT_EQ(output.solution_pool.best().profit(), 10);
+    EXPECT_TRUE(output.is_proven_optimal());
+}
+
+TEST(OneDimensional, KnapsackGoalUnreachable)
+{
+    // The goal can't be reached: the search continues to the optimal
+    // solution.
+    const Instance instance = knapsack_goal_instance(11);
+    Output output = optimize(instance, goal_optimize_parameters());
+    EXPECT_EQ(output.solution_pool.best().profit(), 10);
+    EXPECT_EQ(output.knapsack_bound, 10);
+    EXPECT_TRUE(output.is_proven_optimal());
+}
+
+TEST(OneDimensional, VariableSizedBinPackingGoal)
+{
+    // The goal is reached: the search stops with a solution reaching it.
+    const Instance instance = variable_sized_bin_packing_goal_instance(10);
+    EXPECT_EQ(instance.variable_sized_bin_packing_goal(), 10);
+    Output output = optimize(instance, goal_optimize_parameters());
+    EXPECT_EQ(output.solution_pool.best().cost(), 10);
+    EXPECT_TRUE(output.is_proven_optimal());
+}
+
+TEST(OneDimensional, VariableSizedBinPackingGoalUnreachable)
+{
+    // The goal can't be reached: the search continues to the optimal
+    // solution.
+    const Instance instance = variable_sized_bin_packing_goal_instance(9);
+    Output output = optimize(instance, goal_optimize_parameters());
+    EXPECT_EQ(output.solution_pool.best().cost(), 10);
+    EXPECT_EQ(output.variable_sized_bin_packing_bound, 10);
+    EXPECT_TRUE(output.is_proven_optimal());
+}
+
+TEST(OneDimensional, DynamicProgrammingKnapsackBoundWithPenalties)
+{
+    // Items A and B (length 5, profit 10) together exceed a 'penalize'
+    // resource of penalty 15, item C (length 5, profit 9) doesn't consume
+    // it. The dynamic programming ignores the resources and selects A and B,
+    // whose profit with the penalty is 5, while A and C reach 19: the bound
+    // must be the profit of the relaxation, 20, not 5.
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::Knapsack);
+    packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(10);
+    packingsolver::ResourceId resource_id = instance_builder.add_bin_type_resource(
+            bin_type_id, 1, true, 15);
+    packingsolver::ItemTypeId item_type_id_a = instance_builder.add_item_type(5);
+    instance_builder.set_item_type_profit(item_type_id_a, 10);
+    packingsolver::ItemTypeId item_type_id_b = instance_builder.add_item_type(5);
+    instance_builder.set_item_type_profit(item_type_id_b, 10);
+    packingsolver::ItemTypeId item_type_id_c = instance_builder.add_item_type(5);
+    instance_builder.set_item_type_profit(item_type_id_c, 9);
+    instance_builder.add_resource_consumption(bin_type_id, resource_id, item_type_id_a, {1.0});
+    instance_builder.add_resource_consumption(bin_type_id, resource_id, item_type_id_b, {1.0});
+    const Instance instance = instance_builder.build();
+
+    OptimizeParameters optimize_parameters;
+    optimize_parameters.verbosity_level = 0;
+    optimize_parameters.optimization_mode = packingsolver::OptimizationMode::NotAnytimeSequential;
+    Output output = optimize(instance, optimize_parameters);
+    EXPECT_DOUBLE_EQ(output.solution_pool.best().profit(), 19);
+    EXPECT_GE(output.knapsack_bound, 19);
+}
+
+TEST(OneDimensional, WriteJsonRoundTripGoals)
+{
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::Knapsack);
+    instance_builder.set_bin_packing_goal(3);
+    instance_builder.set_knapsack_goal(1.0445144262560912);
+    instance_builder.set_knapsack_cutoff(0.98765432101234567);
+    instance_builder.set_variable_sized_bin_packing_goal(12.345678901234567);
+    instance_builder.add_bin_type(100);
+    instance_builder.add_item_type(10);
+    const Instance instance = instance_builder.build();
+
+    fs::path path = fs::temp_directory_path() / fs::unique_path();
+    std::string json_path = path.string() + ".json";
+    instance.write(json_path, packingsolver::InstanceFormat::Json);
+
+    InstanceBuilder read_instance_builder;
+    read_instance_builder.read(json_path);
+    const Instance read_instance = read_instance_builder.build();
+
+    fs::remove(json_path);
+
+    EXPECT_EQ(read_instance.objective(), packingsolver::Objective::Knapsack);
+    EXPECT_EQ(read_instance.knapsack_goal(), 1.0445144262560912);
+    EXPECT_EQ(read_instance.knapsack_cutoff(), 0.98765432101234567);
+    EXPECT_EQ(read_instance.bin_packing_goal(), 3);
+    EXPECT_EQ(read_instance.variable_sized_bin_packing_goal(), 12.345678901234567);
+}
+
+TEST(OneDimensional, WriteCsvRoundTripGoals)
+{
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::Knapsack);
+    instance_builder.set_bin_packing_goal(3);
+    instance_builder.set_knapsack_goal(1.0445144262560912);
+    instance_builder.set_knapsack_cutoff(0.98765432101234567);
+    instance_builder.set_variable_sized_bin_packing_goal(12.345678901234567);
+    instance_builder.add_bin_type(100);
+    instance_builder.add_item_type(10);
+    const Instance instance = instance_builder.build();
+
+    fs::path path = fs::temp_directory_path() / fs::unique_path();
+    instance.write(path.string(), packingsolver::InstanceFormat::Csv);
+
+    InstanceBuilder read_instance_builder;
+    read_instance_builder.read_item_types(path.string() + "_items.csv");
+    read_instance_builder.read_bin_types(path.string() + "_bins.csv");
+    read_instance_builder.read_parameters(path.string() + "_parameters.csv");
+    const Instance read_instance = read_instance_builder.build();
+
+    for (const std::string& suffix: {"_items.csv", "_bins.csv", "_defects.csv", "_parameters.csv"})
+        fs::remove(path.string() + suffix);
+
+    EXPECT_EQ(read_instance.objective(), packingsolver::Objective::Knapsack);
+    EXPECT_EQ(read_instance.knapsack_goal(), 1.0445144262560912);
+    EXPECT_EQ(read_instance.knapsack_cutoff(), 0.98765432101234567);
+    EXPECT_EQ(read_instance.bin_packing_goal(), 3);
+    EXPECT_EQ(read_instance.variable_sized_bin_packing_goal(), 12.345678901234567);
 }

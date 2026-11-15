@@ -8,6 +8,7 @@
 #include "rectangleguillotine/sequential_strips_onedimensional.hpp"
 #include "rectangleguillotine/tree_search_hypergraph_infinite_copies.hpp"
 #include "rectangleguillotine/tree_search_hypergraph.hpp"
+#include "rectangleguillotine/benders_decomposition.hpp"
 #include "rectangle/dual_feasible_functions.hpp"
 #include "packingsolver/rectangle/instance_builder.hpp"
 #include "packingsolver/onedimensional/instance_builder.hpp"
@@ -190,13 +191,17 @@ void optimize_onedimensional_bound(
     onedim_parameters.verbosity_level = 0;
     onedim_parameters.timer = parameters.timer;
     onedim_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
-    onedim_parameters.optimization_mode = OptimizationMode::NotAnytime;
+    onedim_parameters.optimization_mode
+        = (parameters.optimization_mode == OptimizationMode::NotAnytimeSequential)?
+        OptimizationMode::NotAnytimeSequential:
+        OptimizationMode::NotAnytime;
     onedim_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
     onedimensional::TrivialBoundParameters onedim_trivial_bound_parameters;
     onedim_trivial_bound_parameters.verbosity_level = 0;
     onedim_trivial_bound_parameters.timer = parameters.timer;
     onedim_trivial_bound_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
     onedim_trivial_bound_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
+    onedim_trivial_bound_parameters.optimization_mode = onedim_parameters.optimization_mode;
     // With many item types, solving the onedimensional instance may take a
     // long time (e.g. column generation), so only its trivial bound is
     // computed.
@@ -360,6 +365,30 @@ void optimize_tree_search_hypergraph_infinite_copies(
     tree_search_hypergraph_infinite_copies(instance, tsh_ic_parameters);
 }
 
+void optimize_benders_decomposition(
+        const Instance& instance,
+        const OptimizeParameters& parameters,
+        AlgorithmFormatter& algorithm_formatter)
+{
+    BendersDecompositionParameters bd_parameters;
+    bd_parameters.verbosity_level = 0;
+    bd_parameters.timer = parameters.timer;
+    bd_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
+    bd_parameters.optimization_mode = parameters.optimization_mode;
+    bd_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
+    bd_parameters.new_solution_callback = [&algorithm_formatter](
+            const rectangleguillotine::Output& ps_output)
+    {
+        const BendersDecompositionOutput& psbd_output
+            = static_cast<const BendersDecompositionOutput&>(ps_output);
+        std::stringstream ss;
+        ss << "BD " << psbd_output.number_of_iterations;
+        algorithm_formatter.update_solution(psbd_output.solution_pool.best(), ss.str());
+        algorithm_formatter.update_bounds(psbd_output);
+    };
+    benders_decomposition(instance, bd_parameters);
+}
+
 void optimize_tree_search_hypergraph(
         const Instance& instance,
         const OptimizeParameters& parameters,
@@ -369,6 +398,13 @@ void optimize_tree_search_hypergraph(
     tsh_parameters.verbosity_level = 0;
     tsh_parameters.timer = parameters.timer;
     tsh_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
+    if (parameters.optimization_mode != OptimizationMode::Anytime
+            && parameters.optimization_mode != OptimizationMode::Exact
+            && parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item >= 0) {
+        tsh_parameters.maximum_number_of_operations
+            = parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item
+            * instance.number_of_items();
+    }
     tsh_parameters.best_known_profit = [&algorithm_formatter]()
     {
         return algorithm_formatter.best_solution_profit();
@@ -446,7 +482,7 @@ bool tree_search_maximal_spaces_supported(
 {
     return instance.number_of_stages_unlimited()
         && instance.number_of_defects() == 0
-        && instance.number_of_stacks() == instance.number_of_item_types()
+        && instance.number_of_non_empty_stacks() == instance.number_of_item_types()
         && instance.parameters().minimum_waste_length == 0
         && instance.parameters().minimum_distance_1_cuts == 0
         && instance.parameters().maximum_distance_1_cuts == -1
@@ -498,6 +534,8 @@ void optimize_sequential_single_knapsack(
                 kp_parameters.not_anytime_tree_search_queue_size = queue_size;
                 kp_parameters.not_anytime_tree_search_maximal_spaces_queue_size = queue_size_ms;
                 kp_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
+                kp_parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item
+                    = parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item;
                 auto kp_output = optimize(kp_instance, kp_parameters);
                 return kp_output.solution_pool;
             };
@@ -564,6 +602,8 @@ void optimize_sequential_value_correction(
             kp_parameters.not_anytime_tree_search_maximal_spaces_queue_size
                 = parameters.sequential_value_correction_subproblem_tree_search_maximal_spaces_queue_size;
             kp_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
+            kp_parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item
+                = parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item;
             auto kp_output = optimize(kp_instance, kp_parameters);
             return kp_output.solution_pool;
         };
@@ -678,6 +718,8 @@ void optimize_column_generation(
             kp_parameters.not_anytime_tree_search_maximal_spaces_queue_size
                 = parameters.column_generation_subproblem_tree_search_maximal_spaces_queue_size;
             kp_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
+            kp_parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item
+                = parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item;
             kp_parameters.tree_search_hypergraph_maximum_number_of_states
                 = parameters.tree_search_hypergraph_maximum_number_of_states;
             // 'PricingType::Dual' calls are rare and exist to prove a bound:
@@ -686,7 +728,11 @@ void optimize_column_generation(
             // bypassing the regular (heuristic) automatic algorithm
             // selection, when it supports the instance.
             // In 'Exact' mode, also solved in 'Exact' mode so that the bound
-            // is actually proven.
+            // is actually proven. In the other modes, its work is limited as
+            // in the other pricing calls (see
+            // 'not_anytime_tree_search_hypergraph_number_of_operations_per_item'):
+            // the bound helps, but the time is better spent finding
+            // solutions.
             if (pricing_type == PricingType::Dual
                     && tree_search_hypergraph_supported(kp_instance)
                     && tree_search_hypergraph_number_of_states(kp_instance)
@@ -907,6 +953,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
     bool use_sequential_value_correction = parameters.use_sequential_value_correction;
     bool use_dichotomic_search = parameters.use_dichotomic_search;
     bool use_column_generation = parameters.use_column_generation;
+    bool use_benders_decomposition = parameters.use_benders_decomposition;
     if (instance.number_of_bins() <= 1) {
         // Disable algorithms which are not available for this objective.
         use_sequential_single_knapsack = false;
@@ -919,7 +966,8 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                 && !use_tree_search_maximal_spaces
                 && !use_column_generation_strips
                 && !use_tree_search_hypergraph_infinite_copies
-                && !use_tree_search_hypergraph) {
+                && !use_tree_search_hypergraph
+                && !use_benders_decomposition) {
             // Knapsack with "high" numbers of copies (e.g. the subproblems of
             // the sequential single knapsack and of the column generation
             // algorithms): the dynamic programming algorithm which ignores
@@ -939,7 +987,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                     && bin_area <= parameters.tree_search_hypergraph_infinite_copies_maximum_bin_area
                     && instance.number_of_stages_unlimited()
                     && instance.number_of_defects() == 0
-                    && instance.number_of_stacks() == instance.number_of_item_types()
+                    && instance.number_of_non_empty_stacks() == instance.number_of_item_types()
                     && instance.parameters().minimum_waste_length == 0
                     && instance.parameters().minimum_distance_1_cuts == 0
                     && instance.parameters().maximum_distance_1_cuts == -1
@@ -964,7 +1012,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                     && (instance.parameters().number_of_stages <= 2
                         || instance.parameters().number_of_stages == 3 && instance.parameters().cut_type == CutType::Homogenous)
                     && instance.number_of_defects() == 0
-                    && instance.number_of_stacks() == instance.number_of_item_types()
+                    && instance.number_of_non_empty_stacks() == instance.number_of_item_types()
                     && instance.parameters().minimum_waste_length == 0
                     && instance.parameters().maximum_number_1_cuts == -1
                     && instance.parameters().maximum_number_2_cuts == -1
@@ -992,12 +1040,17 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
             } else {
                 use_tree_search = true;
             }
-            // In 'Exact' mode, the 'tree_search_hypergraph' algorithm proves
-            // the optimality (or the infeasibility) of the solutions, while
-            // the other algorithms find good solutions quickly, from which
-            // it starts.
-            if (parameters.optimization_mode == OptimizationMode::Exact
-                    && tree_search_hypergraph_supported(instance)
+            // For the 'Knapsack' objective, the 'tree_search_hypergraph'
+            // algorithm finds and proves the optimal solutions quickly when
+            // few patterns have a profit close to the bound; otherwise, it
+            // improves the bound while the other algorithms find good
+            // solutions. In 'Exact' mode, it proves the optimality (or the
+            // infeasibility) of the solutions, while the other algorithms
+            // find good solutions quickly, from which it starts.
+            // For the 'Feasibility' objective (e.g. the subproblems of a
+            // Benders decomposition), a single search finds a pattern with
+            // all the items or proves that there is none.
+            if (tree_search_hypergraph_supported(instance)
                     && tree_search_hypergraph_number_of_states(instance)
                     <= parameters.tree_search_hypergraph_maximum_number_of_states) {
                 use_tree_search_hypergraph = true;
@@ -1012,7 +1065,8 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
         if (!use_tree_search
                 && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
-                && !use_column_generation) {
+                && !use_column_generation
+                && !use_benders_decomposition) {
             if (mean_item_type_copies(instance)
                     > parameters.many_item_type_copies_factor
                     * mean_number_of_items_in_bins) {
@@ -1037,7 +1091,8 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
         if (!use_tree_search
                 && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
-                && !use_column_generation) {
+                && !use_column_generation
+                && !use_benders_decomposition) {
             if (mean_item_type_copies(instance)
                     > parameters.many_item_type_copies_factor
                     * mean_number_of_items_in_bins) {
@@ -1076,7 +1131,8 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                 && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
                 && !use_sequential_strips_onedimensional
-                && !use_column_generation) {
+                && !use_column_generation
+                && !use_benders_decomposition) {
             if (mean_item_type_copies(instance)
                     > parameters.many_item_type_copies_factor
                     * mean_number_of_items_in_bins) {
@@ -1087,7 +1143,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                     use_sequential_value_correction = true;
                 }
                 if (instance.objective() == Objective::BinPacking
-                        && instance.number_of_stacks() == instance.number_of_item_types()) {
+                        && instance.number_of_non_empty_stacks() == instance.number_of_item_types()) {
                     use_column_generation = true;
                 }
             } else {
@@ -1098,7 +1154,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                 } else {
                     use_sequential_value_correction = true;
                     if (instance.objective() == Objective::BinPacking
-                            && instance.number_of_stacks() == instance.number_of_item_types()) {
+                            && instance.number_of_non_empty_stacks() == instance.number_of_item_types()) {
                         use_column_generation = true;
                     }
                 }
@@ -1121,7 +1177,8 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                 && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
                 && !use_dichotomic_search
-                && !use_column_generation) {
+                && !use_column_generation
+                && !use_benders_decomposition) {
             if (mean_item_type_copies(instance)
                     > parameters.many_item_type_copies_factor
                     * mean_number_of_items_in_bins) {
@@ -1159,6 +1216,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
         use_sequential_value_correction = false;
         use_dichotomic_search = false;
         use_column_generation = false;
+        use_benders_decomposition = false;
     }
 
     // Run selected algorithms.
@@ -1238,6 +1296,19 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
         auto context = task_context();
         tasks.push_back([&exception_ptr, &instance, context]() {
             wrapper<decltype(&optimize_tree_search_hypergraph_infinite_copies), optimize_tree_search_hypergraph_infinite_copies>(
+                    exception_ptr,
+                    instance,
+                    *context.first,
+                    *context.second);
+        });
+    }
+    // Benders decomposition.
+    if (use_benders_decomposition) {
+        exception_ptr_list.push_front(std::exception_ptr());
+        std::exception_ptr& exception_ptr = exception_ptr_list.front();
+        auto context = task_context();
+        tasks.push_back([&exception_ptr, &instance, context]() {
+            wrapper<decltype(&optimize_benders_decomposition), optimize_benders_decomposition>(
                     exception_ptr,
                     instance,
                     *context.first,

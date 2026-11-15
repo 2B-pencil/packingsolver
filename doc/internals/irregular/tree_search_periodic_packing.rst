@@ -23,7 +23,7 @@ A periodic packing is a lattice packing: a *unit cell* of one or two items, repe
 For each item type and each of its orientations, the following unit cells are considered:
 
 * a single item;
-* two items: the item in orientation :math:`r` and the item in orientation :math:`r + 180°`, when it is allowed. The candidate positions of the second item are the vertices of the no-fit polygon of the two items, where the second item touches the first one without overlapping it.
+* two items: the item in orientation :math:`r` and the item in orientation :math:`r + 180°`, when it is allowed. The candidate positions of the second item are the vertices of the no-fit polygon of the two items, where the second item touches the first one without overlapping it, and its feasible elements and points (see below).
 
 Given a unit cell, the region forbidden to the translations of the cell is the union of the no-fit polygons of its items with each other. The lattice vectors are then computed in two ways:
 
@@ -31,6 +31,8 @@ Given a unit cell, the region forbidden to the translations of the cell is the u
 * vertical: the same with the roles of the x and y axes exchanged.
 
 A rectangular lattice, where :math:`v_2` is perpendicular to :math:`v_1`, is also considered in each case. Each candidate lattice is checked on the actual shapes.
+
+A no-fit polygon may contain translations of null area where the items don't overlap, for example when an item fits exactly the width of a slot of the other item: it can slide along a line segment in the slot, while all the translations around this segment make the items overlap. The union of the no-fit polygons can't represent them, so the shape library returns them separately, as the *feasible elements and points* of the no-fit polygon. They are candidate translations too, unless they are strictly inside another no-fit polygon of the forbidden region. With an item-item minimum spacing, the no-fit polygons are inflated by the spacing, and there is no such translation: the items would touch.
 
 Periodic packings mixing item types are also built, for the items shaped like an L or a U: such a *wrapper* item has a large empty rectangle touching a side of its bounding box. A *base*, a single item of another item type or the unit cell of one of its periodic packings, is put in this empty rectangle, and a second copy of the wrapper, rotated by 180°, is put on the other side of the base.
 
@@ -44,16 +46,7 @@ The periodic packings only depend on the item types, so they are computed once, 
 Blocks
 ------
 
-The blocks are built from the periodic packings, for the bin of the instance:
-
-* the tilings of :math:`n_x \times n_y` unit cells, as long as they fit in the bin and don't use more copies than available;
-* the *clipped lattice* blocks: the bin is filled with the lattice, for several positions of the lattice, and a block is made of the items whose top and right are below given thresholds. Unlike the tilings, these blocks may contain partial unit cells, which is often denser along the sides of the bin;
-* the grid blocks: the items aligned on a grid of their bounding boxes, for the orientations without periodic packing;
-* the *framed* blocks: a block surrounded by one, two or four copies of a wrapper item, in rotations :math:`r`, :math:`r + 180°`, and :math:`r + 90°` and :math:`r + 270°`. A framed block is only kept if it takes no more space than the block and the frame items packed separately. Framed blocks can be framed again once.
-
-A block dominates another one if it contains the same item types, at least as many copies of each, and takes no more space in both dimensions. Dominated blocks are discarded as they are generated, except the blocks of a single item, which are always kept: they may be the only way to pack the last copy of an item type.
-
-The resource consumption of a block is the consumption of each resource of the bin by its items alone in the bin, the consumption of the copies of an item type starting at the first entry of its consumption schedule. The blocks which exceed the capacity of a resource which is not *penalize* are discarded. The consumption of a node is the sum of the consumptions of its blocks: it is exact for the uniform consumption schedules, and overestimates the consumption for a non-increasing schedule when the copies of an item type are in several blocks.
+The blocks are built from the periodic packings, for the bin of the instance: tilings of unit cells, clipped lattices, grids of bounding boxes, and blocks framed by L-shaped or U-shaped items. Their generation, their dominance and their resource consumption are described in :ref:`blocks <internals_irregular_blocks>`. This algorithm uses all of them, described by their bounding boxes.
 
 Branching scheme
 ----------------

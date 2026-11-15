@@ -18,6 +18,24 @@ public:
     /** Set the objective. */
     void set_objective(Objective objective) { instance_.objective_ = objective; }
 
+    /** Set the knapsack cutoff (see 'Instance::knapsack_cutoff'). */
+    void set_knapsack_cutoff(Profit knapsack_cutoff) { instance_.knapsack_cutoff_ = knapsack_cutoff; }
+
+    /**
+     * Set the goal of the 'BinPacking' objective (see
+     * 'Instance::bin_packing_goal').
+     */
+    void set_bin_packing_goal(BinPos bin_packing_goal) { instance_.bin_packing_goal_ = bin_packing_goal; }
+
+    /** Set the goal of the 'Knapsack' objective (see 'Instance::knapsack_goal'). */
+    void set_knapsack_goal(Profit knapsack_goal) { instance_.knapsack_goal_ = knapsack_goal; }
+
+    /**
+     * Set the goal of the 'VariableSizedBinPacking' objective (see
+     * 'Instance::variable_sized_bin_packing_goal').
+     */
+    void set_variable_sized_bin_packing_goal(Profit variable_sized_bin_packing_goal) { instance_.variable_sized_bin_packing_goal_ = variable_sized_bin_packing_goal; }
+
     /*
      * Read from files
      */
@@ -96,6 +114,16 @@ public:
             double capacity,
             bool penalize = false,
             double penalty = 0.0);
+
+    /**
+     * Set the tolerance of a resource of a bin type (see
+     * 'Resource::tolerance'). If it isn't set, 'build' computes it from the
+     * capacity of the resource.
+     */
+    void set_bin_type_resource_tolerance(
+            BinTypeId bin_type_id,
+            ResourceId resource_id,
+            double tolerance);
 
     /**
      * Set an item type's whole per-copy consumption schedule of a bin

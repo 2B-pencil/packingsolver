@@ -44,6 +44,7 @@
 #pragma once
 
 #include "packingsolver/algorithms/common.hpp"
+#include "packingsolver/algorithms/resource.hpp"
 
 #include "optimizationtools/utils/utils.hpp"
 
@@ -53,7 +54,6 @@
 #include <array>
 #include <set>
 #include <sstream>
-#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -143,11 +143,13 @@ public:
             const Instance& instance,
             const Output& output,
             const ColumnGenerationPricingFunction<Instance, InstanceBuilder, Solution, Output>& pricing_function,
-            bool has_pricing_bound = false):
+            bool has_pricing_bound = false,
+            bool use_pricing_knapsack_goal = true):
         instance_(instance),
         output_(output),
         pricing_function_(pricing_function),
-        has_pricing_bound_(has_pricing_bound)
+        has_pricing_bound_(has_pricing_bound),
+        use_pricing_knapsack_goal_(use_pricing_knapsack_goal)
     { }
 
     virtual PricingOutput solve_pricing(
@@ -157,7 +159,8 @@ public:
             const std::unordered_set<std::shared_ptr<const columngenerationsolver::Column>>& tabu,
             const std::vector<columngenerationsolver::Value>& duals,
             const std::vector<std::pair<std::shared_ptr<const columngenerationsolver::Cut>, columngenerationsolver::Value>>& cut_duals,
-            PricingType pricing_type) override;
+            PricingType pricing_type,
+            columngenerationsolver::Value overcost_goal) override;
 
     /**
      * Whether 'pricing_function_' has something genuinely useful to offer
@@ -227,6 +230,9 @@ private:
     /** See 'has_pricing_bound' above. */
     bool has_pricing_bound_ = false;
 
+    /** See 'ColumnGenerationParameters::use_pricing_knapsack_goal'. */
+    bool use_pricing_knapsack_goal_ = true;
+
     /**
      * Cache for the 'VariableSizedBinPacking' 'maximum_number_of_bins'
      * computation below: 'true' once it has been computed at least once,
@@ -243,50 +249,13 @@ private:
 
 };
 
-/**
- * Whether an instance builder has a 'set_knapsack_goal' method (see
- * 'solve_pricing').
- */
-template <typename...>
-struct VoidType
-{
-    typedef void type;
-};
-
-template <typename InstanceBuilder, typename = void>
-struct HasSetKnapsackGoal: std::false_type { };
-
-template <typename InstanceBuilder>
-struct HasSetKnapsackGoal<
-    InstanceBuilder,
-    typename VoidType<decltype(std::declval<InstanceBuilder&>().set_knapsack_goal(Profit()))>::type>:
-    std::true_type { };
-
-/**
- * Set the knapsack goal of an instance builder, if it has a
- * 'set_knapsack_goal' method.
- */
-template <typename InstanceBuilder, bool = HasSetKnapsackGoal<InstanceBuilder>::value>
-struct KnapsackGoalSetter
-{
-    static void set(InstanceBuilder&, Profit) { }
-};
-
-template <typename InstanceBuilder>
-struct KnapsackGoalSetter<InstanceBuilder, true>
-{
-    static void set(InstanceBuilder& instance_builder, Profit knapsack_goal)
-    {
-        instance_builder.set_knapsack_goal(knapsack_goal);
-    }
-};
-
 template <typename Instance, typename InstanceBuilder, typename Solution, typename Output>
 columngenerationsolver::Model get_model(
         const Instance& instance,
         const Output& output,
         const ColumnGenerationPricingFunction<Instance, InstanceBuilder, Solution, Output>& pricing_function,
-        bool pricing_function_has_dual_bound = false)
+        bool pricing_function_has_dual_bound = false,
+        bool use_pricing_knapsack_goal = true)
 {
     columngenerationsolver::Model model;
 
@@ -328,7 +297,8 @@ columngenerationsolver::Model get_model(
     // Pricing solver.
     model.pricing_solver = std::unique_ptr<columngenerationsolver::PricingSolver>(
             new ColumnGenerationPricingSolver<Instance, InstanceBuilder, Solution, Output>(
-                instance, output, pricing_function, pricing_function_has_dual_bound));
+                instance, output, pricing_function, pricing_function_has_dual_bound,
+                use_pricing_knapsack_goal));
     return model;
 }
 
@@ -391,7 +361,8 @@ PricingOutput ColumnGenerationPricingSolver<Instance, InstanceBuilder, Solution,
         const std::unordered_set<std::shared_ptr<const columngenerationsolver::Column>>& tabu,
         const std::vector<Value>& duals,
         const std::vector<std::pair<std::shared_ptr<const columngenerationsolver::Cut>, Value>>& cut_duals,
-        PricingType pricing_type)
+        PricingType pricing_type,
+        Value overcost_goal)
 {
     double multiplier_cost = largest_power_of_two_lesser_or_equal(instance_.largest_bin_cost());
     double multiplier_profit = largest_power_of_two_lesser_or_equal(instance_.largest_item_profit());
@@ -426,6 +397,28 @@ PricingOutput ColumnGenerationPricingSolver<Instance, InstanceBuilder, Solution,
     //std::cout << "solve_pricing" << std::endl;
     PricingOutput output;
     Value reduced_cost_bound = 0.0;
+
+    // 'reduced_cost_bound' is a per-bin bound on the reduced cost, so the
+    // Lagrangian overcost is that times the largest number of bins any
+    // solution could ever use. If a feasible BinPacking solution has
+    // already been found, its own number of bins is a tighter such cap
+    // than the generic 'min(number_of_items, number_of_bins)' one (no
+    // solution using more bins than the best one found so far could ever
+    // be optimal). For VariableSizedBinPacking, the incumbent's own bin
+    // count isn't directly comparable this way (bins have different
+    // costs), but its total cost still bounds how many bins any
+    // at-least-as-good solution could afford - see
+    // 'maximum_number_of_bins_for_variable_sized_bin_packing'.
+    BinPos maximum_number_of_bins = (std::min)((BinPos)instance_.number_of_items(), instance_.number_of_bins());
+    if (instance_.objective() == Objective::BinPacking
+            && output_.solution_pool.best().feasible()) {
+        maximum_number_of_bins = output_.solution_pool.best().number_of_bins();
+    } else if (instance_.objective() == Objective::VariableSizedBinPacking
+            && output_.solution_pool.best().feasible()) {
+        maximum_number_of_bins = (std::min)(
+                maximum_number_of_bins,
+                maximum_number_of_bins_for_variable_sized_bin_packing());
+    }
 
     std::vector<ItemPos> bin_fixed_copies(instance_.number_of_item_types(), 0);
     for (BinTypeId bin_type_id = 0;
@@ -676,12 +669,10 @@ PricingOutput ColumnGenerationPricingSolver<Instance, InstanceBuilder, Solution,
         }
 
         // The knapsack goal: the profit above which a column has a negative
-        // reduced cost. A pricing call only needs such a column, or a bound
-        // proving that there is none, so the pricing solver can stop as soon
-        // as it finds one (with a small margin, so that the column is not
-        // discarded because of rounding errors) or as soon as its bound
-        // drops below the goal. The bound returned by a dual pricing call
-        // stopped early is still valid.
+        // reduced cost. A pricing call only needs such a column, so the
+        // pricing solver can stop as soon as it finds one (with a small
+        // margin, so that the column is not discarded because of rounding
+        // errors).
         {
             Profit threshold = std::numeric_limits<Profit>::infinity();
             if (instance_.objective() == Objective::VariableSizedBinPacking
@@ -693,9 +684,47 @@ PricingOutput ColumnGenerationPricingSolver<Instance, InstanceBuilder, Solution,
             } else if (instance_.objective() == Objective::Knapsack) {
                 threshold = duals[bin_type_id] * multiplier_profit;
             }
-            KnapsackGoalSetter<InstanceBuilder>::set(
-                    kp_instance_builder,
-                    threshold + 1e-6 * (std::max)(1.0, std::abs(threshold)));
+            Profit goal = threshold + 1e-6 * (std::max)(1.0, std::abs(threshold));
+
+            // 'overcost_goal' (only finite for the dual pricing calls): the
+            // overcost ('maximum_number_of_bins' times the reduced cost
+            // bound, see below) above (minimization) / below (maximization,
+            // 'Knapsack') which the node is cut. Any knapsack bound below
+            // 'overcost_target' proves such an overcost for this bin type,
+            // even if columns of negative reduced cost remain: the columns
+            // below it are not useful. So 'overcost_target' is the knapsack
+            // cutoff, which stops a dual pricing call as soon as it proves
+            // that the node is cut, without solving the pricing problem to
+            // optimality, and the knapsack goal is raised to it: only a
+            // column above it can prevent the node from being cut. The
+            // bound returned by a dual pricing call stopped early is still
+            // valid.
+            //
+            // The other pricing calls have no cutoff: they may use smoothed
+            // duals, at which a column below the goal may still have a
+            // negative reduced cost at the actual duals.
+            Profit cutoff = -std::numeric_limits<Profit>::infinity();
+            if (std::isfinite(overcost_goal) && maximum_number_of_bins > 0) {
+                Profit overcost_target = -std::numeric_limits<Profit>::infinity();
+                if (instance_.objective() == Objective::VariableSizedBinPacking
+                        || instance_.objective() == Objective::BinPacking
+                        || instance_.objective() == Objective::Feasibility) {
+                    // The reduced cost bound is at most 0.
+                    if (overcost_goal < 0)
+                        overcost_target = threshold - overcost_goal / maximum_number_of_bins;
+                } else if (instance_.objective() == Objective::Knapsack) {
+                    // The reduced cost bound is at least 0.
+                    if (overcost_goal > 0)
+                        overcost_target = threshold + overcost_goal / maximum_number_of_bins * multiplier_profit;
+                }
+                overcost_target -= 1e-6 * (std::max)(1.0, std::abs(overcost_target));
+                goal = (std::max)(goal, overcost_target);
+                cutoff = overcost_target;
+            }
+
+            if (use_pricing_knapsack_goal_)
+                kp_instance_builder.set_knapsack_goal(goal);
+            kp_instance_builder.set_knapsack_cutoff(cutoff);
         }
 
         Instance kp_instance = kp_instance_builder.build();
@@ -794,27 +823,6 @@ PricingOutput ColumnGenerationPricingSolver<Instance, InstanceBuilder, Solution,
             bin_fixed_copies[fixed_item.item_type_id]--;
     }
 
-    // 'reduced_cost_bound' is a per-bin bound on the reduced cost, so the
-    // Lagrangian overcost is that times the largest number of bins any
-    // solution could ever use. If a feasible BinPacking solution has
-    // already been found, its own number of bins is a tighter such cap
-    // than the generic 'min(number_of_items, number_of_bins)' one (no
-    // solution using more bins than the best one found so far could ever
-    // be optimal). For VariableSizedBinPacking, the incumbent's own bin
-    // count isn't directly comparable this way (bins have different
-    // costs), but its total cost still bounds how many bins any
-    // at-least-as-good solution could afford - see
-    // 'maximum_number_of_bins_for_variable_sized_bin_packing'.
-    BinPos maximum_number_of_bins = (std::min)((BinPos)instance_.number_of_items(), instance_.number_of_bins());
-    if (instance_.objective() == Objective::BinPacking
-            && output_.solution_pool.best().feasible()) {
-        maximum_number_of_bins = output_.solution_pool.best().number_of_bins();
-    } else if (instance_.objective() == Objective::VariableSizedBinPacking
-            && output_.solution_pool.best().feasible()) {
-        maximum_number_of_bins = (std::min)(
-                maximum_number_of_bins,
-                maximum_number_of_bins_for_variable_sized_bin_packing());
-    }
     output.overcost
         = maximum_number_of_bins * reduced_cost_bound;
 
@@ -1541,6 +1549,17 @@ struct ColumnGenerationParameters: packingsolver::Parameters<Instance, Solution,
      * redo its regular search.
      */
     bool pricing_function_has_dual_bound = false;
+
+    /**
+     * Give the pricing knapsack problems a knapsack goal: the pricing solver
+     * then stops as soon as it finds a column with a negative reduced cost,
+     * instead of searching for the best one. Useful when the pricing
+     * problems are expensive; disabled by 'onedimensional' and 'rectangle',
+     * whose best columns make the column generation converge faster, and by
+     * 'box', which hasn't been benchmarked with it. The knapsack cutoff of
+     * the dual pricing calls doesn't depend on it.
+     */
+    bool use_pricing_knapsack_goal = true;
 };
 
 /**
@@ -1703,6 +1722,7 @@ Output column_generation(
             sub_parameters.use_cutting_planes = parameters.use_cutting_planes;
             sub_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
             sub_parameters.pricing_function_has_dual_bound = parameters.pricing_function_has_dual_bound;
+            sub_parameters.use_pricing_knapsack_goal = parameters.use_pricing_knapsack_goal;
             Output sub_output = column_generation<Instance, InstanceBuilder, Solution, AlgorithmFormatter, Output>(
                     sub_instance, pricing_function, sub_parameters, 0,
                     &sequential_feasibility_column_pool,
@@ -1746,7 +1766,8 @@ Output column_generation(
 
     columngenerationsolver::Model cgs_model
         = get_model<Instance, InstanceBuilder, Solution, Output>(
-                instance, output, pricing_function, parameters.pricing_function_has_dual_bound);
+                instance, output, pricing_function, parameters.pricing_function_has_dual_bound,
+                parameters.use_pricing_knapsack_goal);
     columngenerationsolver::LimitedDiscrepancySearchParameters cgslds_parameters;
     cgslds_parameters.verbosity_level = 0;
     cgslds_parameters.timer = parameters.timer;

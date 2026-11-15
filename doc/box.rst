@@ -27,6 +27,8 @@ Features:
 
 * Maximum weight in bins
 
+* Static stability
+
 Basic usage
 -----------
 
@@ -56,8 +58,14 @@ An instance is a JSON object with the following fields:
      - Description
    * - ``objective``
      - **Mandatory**. One of ``knapsack``, ``bin-packing``, ``bin-packing-with-leftovers``, ``open-dimension-x``, ``open-dimension-y``, ``open-dimension-z``, ``variable-sized-bin-packing``; see :ref:`objectives`
+   * - ``knapsack_goal``
+     - For the ``knapsack`` objective, the search stops as soon as a solution reaches this profit. Default: none
+   * - ``knapsack_cutoff``
+     - For the ``knapsack`` objective, the solutions whose profit is below this value are not useful: the search stops as soon as the bound proves that no solution reaches it. Default: none
    * - ``leftover_mode``
      - How the leftover of the last bin is measured, for the ``bin-packing-with-leftovers`` objective: the volume of the bin minus the volume used, which is the box from the origin of the bin to the items along the dimensions of the mode, and the whole bin along the other dimensions. One of ``XYZ`` (default; the bounding box of the items), ``XY``, ``XZ``, ``YZ``, ``X`` (the length of the bin used along X, times the Y and Z dimensions of the bin), ``Y``, ``Z``
+   * - ``static_stability``
+     - See :ref:`box-static-stability`. Default: ``false``
    * - ``bin_types``
      - **Mandatory**. The bin types (array)
    * - ``item_types``
@@ -101,7 +109,7 @@ An **item type** has the following fields:
    * - ``rotations``
      - See :ref:`box-item-rotations`. Default: ``["XYZ"]``
    * - ``weight``
-     - See :ref:`box-maximum-weight`. Default: ``0``
+     - See :ref:`box-maximum-weight` and :ref:`box-static-stability`. Default: the volume of the item
 
 In Python, the optional fields of the bin types and of the item types are keyword arguments of ``InstanceBuilder.add_bin_type`` and ``InstanceBuilder.add_item_type``, with the same names. In C++, they are set with the ``InstanceBuilder.set_bin_type_<field>`` and ``InstanceBuilder.set_item_type_<field>`` methods; the examples below show the exceptions.
 
@@ -262,3 +270,15 @@ In the following example, 4 items of size 10 × 10 × 10 and of weight 100 are p
      - |box_maximum_weight_yes|
 
 .. example-tabs:: box/maximum_weight_no box/maximum_weight_yes
+
+.. _box-static-stability:
+
+Static stability
+----------------
+
+With ``"static_stability": true``, the items of each bin must be in static mechanical equilibrium: each item must rest on the floor of the bin or on items below it without falling, taking into account the weights of the items above it. The items are rigid bodies whose only external force is their weight, applied at their center; an item leaning against another one is not supported. A solution which doesn't satisfy it is not feasible.
+
+The equilibrium depends on the weights of the items, which are their volumes by default.
+
+The algorithms don't take the static stability into account yet. The tree search algorithms repair the solutions they find: in each bin which is not stable, the items fall until they rest on the floor or on other items, then, while the bin is still not stable, an item which can't be balanced is removed with the items resting on it. The removed items are not re-inserted, so with the objectives which require all the items to be packed, a repaired solution is often not feasible. See :ref:`the detailed description <internals_box_static_stability>`.
+

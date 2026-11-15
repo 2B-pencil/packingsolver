@@ -653,9 +653,11 @@ bool Reduction::items_incompatible(
         const Resource& resource = bin_type.resource(resource_id);
         if (resource.penalize)
             continue;
-        if (minimum_consumption(find_item_type_schedule(item_type_1, bin_type_id, bin_type, resource_id))
-                + minimum_consumption(find_item_type_schedule(item_type_2, bin_type_id, bin_type, resource_id))
-                > resource.capacity) {
+        if (strictly_greater_resource(
+                    minimum_consumption(find_item_type_schedule(item_type_1, bin_type_id, bin_type, resource_id))
+                    + minimum_consumption(find_item_type_schedule(item_type_2, bin_type_id, bin_type, resource_id)),
+                    resource.capacity,
+                    resource.tolerance)) {
             return true;
         }
     }
@@ -1089,6 +1091,7 @@ Instance Reduction::reduction_to_instance(
     InstanceBuilder instance_builder;
     instance_builder.set_objective(original_instance_->objective());
     instance_builder.set_knapsack_goal(original_instance_->knapsack_goal());
+    instance_builder.set_knapsack_cutoff(original_instance_->knapsack_cutoff());
     instance_builder.set_parameters(original_instance_->parameters());
     instance_builder.set_original_instance(*original_instance_);
     instance_builder.set_feasibility_callback(original_instance_->feasibility_callback());

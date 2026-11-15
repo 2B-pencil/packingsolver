@@ -2,6 +2,7 @@
 
 #include "packingsolver/box/algorithm_formatter.hpp"
 #include "box/solution_builder.hpp"
+#include "box/static_stability.hpp"
 #include "algorithms/thread_pool.hpp"
 #include "treesearchsolver/iterative_beam_search_2.hpp"
 
@@ -36,6 +37,7 @@ BranchingScheme::BranchingScheme(
     parameters_(parameters),
     predecessors_(instance_orig.number_of_item_types())
 {
+    copy_dependent_resource_consumptions_ = copy_dependent_resource_consumptions(instance_);
     const Instance& instance = this->instance();
 
     // Compute bin_type_ids_ and previous_bins_volume_.
@@ -87,6 +89,10 @@ BranchingScheme::BranchingScheme(
                     && dominates(item_type_id, item_type_id_2)) {
                 continue;
             }
+            // Packing one before the other may matter if they don't
+            // consume the resources in the same way.
+            if (!same_resource_consumptions(instance_, item_type_id, item_type_id_2))
+                continue;
 
             if (item_type.box.x == item_type_2.box.x
                         && item_type.box.y == item_type_2.box.y
@@ -352,7 +358,7 @@ BranchingScheme::Node BranchingScheme::child_tmp(
                 node.last_bin_resource_consumption[resource_id] = consumption;
                 // The bin is empty before this insertion, so any crossing here
                 // is necessarily the first one.
-                if (resource.penalize && consumption > resource.capacity)
+                if (resource.penalize && strictly_greater_resource(consumption, resource.capacity, resource.tolerance))
                     node.profit -= resource.penalty;
             }
             node.last_bin_item_number_of_copies[insertion.item_type_id] = 1;
@@ -369,8 +375,8 @@ BranchingScheme::Node BranchingScheme::child_tmp(
                 node.last_bin_resource_consumption[resource_id]
                     += schedule_consumption(schedule, item_copy);
                 if (resource.penalize
-                        && node.last_bin_resource_consumption[resource_id] > resource.capacity
-                        && previous_consumption <= resource.capacity) {
+                        && strictly_greater_resource(node.last_bin_resource_consumption[resource_id], resource.capacity, resource.tolerance)
+                        && !strictly_greater_resource(previous_consumption, resource.capacity, resource.tolerance)) {
                     node.profit -= resource.penalty;
                 }
             }
@@ -670,7 +676,7 @@ void BranchingScheme::insertion_item(
                     = resource.item_consumptions[item_resource_consumption.consumption_pos].second;
                 double consumption = parent->last_bin_resource_consumption[resource_id]
                     + schedule_consumption(schedule, item_copy);
-                if (consumption > resource.capacity * PSTOL)
+                if (strictly_greater_resource(consumption, resource.capacity, resource.tolerance))
                     return;
             }
         } else {  // New bin.
@@ -682,7 +688,7 @@ void BranchingScheme::insertion_item(
                 const std::vector<double>& schedule
                     = resource.item_consumptions[item_resource_consumption.consumption_pos].second;
                 double consumption = schedule_consumption(schedule, 0);
-                if (consumption > resource.capacity * PSTOL)
+                if (strictly_greater_resource(consumption, resource.capacity, resource.tolerance))
                     return;
             }
         }
@@ -1268,11 +1274,17 @@ const packingsolver::box::TreeSearchOutput packingsolver::box::tree_search(
                     = static_cast<const treesearchsolver::IterativeBeamSearch2Output<BranchingScheme>&>(tss_output);
                 Solution solution = branching_schemes[scheme_idx].to_solution(
                         tssibs_output.solution_pool.best());
+                // The search doesn't model the static stability: let the
+                // items of the unstable bins fall, then remove the items
+                // which still can't be balanced. The bounds below are
+                // computed from the solution of the search.
+                Solution stable_solution = remove_unbalanced_items(
+                        drop_items(solution));
                 std::stringstream ss;
                 ss << "g " << branching_schemes[scheme_idx].parameters().guide_id
                     << " d " << branching_schemes[scheme_idx].parameters().direction
                     << " q " << tssibs_output.maximum_size_of_the_queue;
-                scheme_algorithm_formatter->update_solution(solution, ss.str());
+                scheme_algorithm_formatter->update_solution(stable_solution, ss.str());
 
                 if (tssibs_output.optimal) {
                     // 'Solution::operator<' always ranks a feasible solution
@@ -1280,9 +1292,13 @@ const packingsolver::box::TreeSearchOutput packingsolver::box::tree_search(
                     // 'solution_pool.best()' can only be infeasible here if
                     // no feasible solution was found anywhere in this
                     // now-exhaustive search: a genuine infeasibility proof,
-                    // independent of objective.
-                    packingsolver::box::Output bounds(instance);
-                    if (!solution.feasible()) {
+                    // independent of objective. The search doesn't model
+                    // the static stability and the feasibility callback, so
+                    // it only proves the infeasibility without them, and
+                    // the value of its best solution is a bound even if
+                    // they make it infeasible.
+                    Output bounds(instance);
+                    if (!solution.feasible_without_unmodeled_constraints()) {
                         // For every non-Knapsack objective (Feasibility
                         // included), 'copies_min' defaults to 'copies', so
                         // this already subsumes "not everything got packed"

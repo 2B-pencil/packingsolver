@@ -91,7 +91,13 @@ struct Output: packingsolver::Output<Instance, Solution>
         return number_of_items;
     }
 
-    /** Return 'true' iff the current bound proves the best solution optimal. */
+    /**
+     * Return 'true' iff the search is done: the current bound proves the best
+     * solution optimal, or, for the 'Knapsack' objective, the best solution
+     * reaches the knapsack goal (see 'Instance::knapsack_goal'), or the
+     * current bound proves that no solution reaches the knapsack cutoff (see
+     * 'Instance::knapsack_cutoff').
+     */
     bool is_proven_optimal() const
     {
         // A proven-infeasible instance is done being searched regardless of
@@ -99,15 +105,14 @@ struct Output: packingsolver::Output<Instance, Solution>
         if (is_proven_infeasible)
             return true;
         switch (solution_pool.best().instance().objective()) {
-        case Objective::Knapsack: {
-            Profit knapsack_goal = solution_pool.best().instance().knapsack_goal();
-            // The bound proves that the knapsack goal can't be reached.
-            if (std::isfinite(knapsack_goal) && knapsack_bound < knapsack_goal)
+        case Objective::Knapsack:
+            // The bound proves that no solution reaches the knapsack cutoff.
+            if (knapsack_bound < solution_pool.best().instance().knapsack_cutoff())
                 return true;
             return solution_pool.best().feasible()
                 && (equal_profit(knapsack_bound, solution_pool.best().profit())
-                        || solution_pool.best().profit() >= knapsack_goal);
-        }
+                        || solution_pool.best().profit()
+                        >= solution_pool.best().instance().knapsack_goal());
         case Objective::BinPacking:
             return solution_pool.best().feasible()
                 && bin_packing_bound == solution_pool.best().number_of_bins();
@@ -318,6 +323,13 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
     bool use_tree_search_relative_positions = false;
 
     /**
+     * For the 'Feasibility' objective, solve the increasing subsets of the
+     * largest items one after the other in the tree search on relative
+     * positions. If 'false', only the set of all the items is solved.
+     */
+    bool tree_search_relative_positions_growing_subsets = true;
+
+    /**
      * Use the global nonlinear programming algorithm (only for the
      * 'Feasibility' objective with a single convex bin; only selected
      * automatically in 'Exact' mode, if an item type has continuous
@@ -338,6 +350,16 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
 
     /** Threshold to consider that a bin contains "many" items. */
     Counter many_items_in_bins_threshold = 16;
+
+    /**
+     * Threshold to consider that a bin x (resp. y) section - a full-height
+     * (resp. full-width) strip as wide (resp. as tall) as the mean item -
+     * contains "many" items, i.e. bin height (resp. width) / mean item
+     * height (resp. width). With a single bin, when both sections contain
+     * many items, the tree search maximal spaces algorithm is run instead of
+     * the tree search for the 'Knapsack' and 'Feasibility' objectives.
+     */
+    Counter many_items_in_section_threshold = 4;
 
     /** Factor to consider that the number of copies of items is "high". */
     Counter many_item_type_copies_factor = 1;
@@ -417,6 +439,27 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
      * decomposition algorithm.
      */
     NodeId benders_decomposition_subproblem_tree_search_queue_size = 128;
+
+    /**
+     * Maximum number of subproblem solves of the bottom-up enumeration of the
+     * minimal infeasible subsets of an infeasible bin in the Benders
+     * decomposition algorithm with the tree search on relative positions (0
+     * disables it).
+     */
+    Counter benders_decomposition_bottom_up_maximum_number_of_subproblem_solves = 16;
+
+    /**
+     * Maximum number of cuts of the bottom-up enumeration of the minimal
+     * infeasible subsets of an infeasible bin in the Benders decomposition
+     * algorithm.
+     */
+    Counter benders_decomposition_bottom_up_maximum_number_of_cuts = 16;
+
+    /**
+     * Lift the no-good cuts of the Benders decomposition algorithm with the
+     * tree search on relative positions.
+     */
+    bool benders_decomposition_use_lifting = false;
 
     /*
      * Parameters for anytime mode

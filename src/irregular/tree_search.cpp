@@ -120,6 +120,7 @@ BranchingScheme::BranchingScheme(
                 parameters.maximum_approximation_ratio)),
     parameters_(parameters)
 {
+    copy_dependent_resource_consumptions_ = copy_dependent_resource_consumptions(instance_);
     // Compute bin_type_ids_ and previous_bins_area_.
     //
     // For the Knapsack objective, bins are considered by increasing space,
@@ -746,7 +747,7 @@ BranchingScheme::Node BranchingScheme::child_tmp(
                 node.last_bin_resource_consumption[resource_id] = consumption;
                 // The bin is empty before this insertion, so any crossing here
                 // is necessarily the first one.
-                if (resource.penalize && consumption > resource.capacity)
+                if (resource.penalize && strictly_greater_resource(consumption, resource.capacity, resource.tolerance))
                     node.profit -= resource.penalty;
             }
             node.last_bin_item_number_of_copies[trapezoid_set.item_type_id] = 1;
@@ -763,8 +764,8 @@ BranchingScheme::Node BranchingScheme::child_tmp(
                 node.last_bin_resource_consumption[resource_id]
                     += schedule_consumption(schedule, item_copy);
                 if (resource.penalize
-                        && node.last_bin_resource_consumption[resource_id] > resource.capacity
-                        && previous_consumption <= resource.capacity) {
+                        && strictly_greater_resource(node.last_bin_resource_consumption[resource_id], resource.capacity, resource.tolerance)
+                        && !strictly_greater_resource(previous_consumption, resource.capacity, resource.tolerance)) {
                     node.profit -= resource.penalty;
                 }
             }
@@ -1266,7 +1267,7 @@ void BranchingScheme::insertion_trapezoid_set(
                     = resource.item_consumptions[item_resource_consumption.consumption_pos].second;
                 double consumption = parent->last_bin_resource_consumption[resource_id]
                     + schedule_consumption(schedule, item_copy);
-                if (consumption > resource.capacity * PSTOL)
+                if (strictly_greater_resource(consumption, resource.capacity, resource.tolerance))
                     return;
             }
         } else {  // New bin.
@@ -1278,7 +1279,7 @@ void BranchingScheme::insertion_trapezoid_set(
                 const std::vector<double>& schedule
                     = resource.item_consumptions[item_resource_consumption.consumption_pos].second;
                 double consumption = schedule_consumption(schedule, 0);
-                if (consumption > resource.capacity * PSTOL)
+                if (strictly_greater_resource(consumption, resource.capacity, resource.tolerance))
                     return;
             }
         }
@@ -1592,14 +1593,10 @@ Solution BranchingScheme::to_solution(
         }
         BinTypeId bin_type_id = bin_type_ids_[bin_pos];
         const BinType& bin_type = instance().bin_type(bin_type_id);
-        for (const FixedItem& fixed_item: bin_type.fixed_items) {
-            solution_builder.add_item(
-                    bin_pos,
-                    fixed_item.item_type_id,
-                    fixed_item.bl_corner,
-                    fixed_item.angle,
-                    fixed_item.mirror,
-                    true);
+        for (ItemPos fixed_item_pos = 0;
+                fixed_item_pos < (ItemPos)bin_type.fixed_items.size();
+                ++fixed_item_pos) {
+            solution_builder.add_fixed_item(bin_pos, fixed_item_pos);
         }
     }
     return solution_builder.build();

@@ -96,6 +96,12 @@ public:
         std::vector<Support> supporting_parts;
 
         /**
+         * Bounding box of the supporting parts, which are computed on the
+         * inflated shapes of the items, relative to the block.
+         */
+        AxisAlignedBoundingBox supporting_parts_aabb;
+
+        /**
          * Supported parts with which the block rests on a supporting part,
          * relative to the block.
          */
@@ -139,6 +145,74 @@ public:
 
         /** Score of the insertion, the larger the better. */
         double guide = 0.0;
+    };
+
+    /**
+     * Insertions of a node in its selected empty space, computed lazily, by
+     * decreasing upper bound of the score of the blocks (see
+     * 'InsertionGenerator::Candidate::score_bound'): the insertion of rank k
+     * is known once the bound of the remaining blocks is below its score.
+     */
+    struct InsertionGenerator
+    {
+        /** Block which may be inserted in the empty space. */
+        struct Candidate
+        {
+            /** Block. */
+            ItemPos block_id = -1;
+
+            /**
+             * Position of the block in the valid blocks of the node, used to
+             * break the ties between insertions of equal scores.
+             */
+            ItemPos valid_block_pos = -1;
+
+            /**
+             * Upper bound of the score of the insertions of the block: its
+             * score with the density replaced by the area of its items
+             * divided by the area of its bounding box.
+             */
+            double score_bound = 0.0;
+        };
+
+        /** Insertion found, with the position of its block. */
+        struct FoundInsertion
+        {
+            Insertion insertion;
+
+            ItemPos valid_block_pos = -1;
+        };
+
+        /** 'true' iff an empty space is selected. */
+        bool space_selected = false;
+
+        /** Position of the selected empty space in the node. */
+        ItemPos space_pos = -1;
+
+        /** Supporting parts touching the bottom side of the empty space. */
+        std::vector<Shape> supporting_shapes;
+
+        /**
+         * For each supporting part, the trapezoids a block resting on it may
+         * overlap.
+         */
+        std::vector<std::vector<GeneralizedTrapezoid>> supporting_shapes_obstacles;
+
+        /** Left limit of the walls of the slides. */
+        LengthDbl x_wall_min = 0.0;
+
+        /** Candidate blocks, by decreasing score bound. */
+        std::vector<Candidate> candidates;
+
+        /** Position of the next candidate block to slide. */
+        ItemPos next_candidate_pos = 0;
+
+        /**
+         * Insertions of the candidates slid so far, at most one per block,
+         * by decreasing score, then by increasing position of their block in
+         * the valid blocks.
+         */
+        std::vector<FoundInsertion> insertions;
     };
 
     /**
@@ -205,10 +279,13 @@ public:
         /** Profit of the greedy completion of the node. */
         Profit greedy_value = 0;
 
-        /** Insertions of the node, computed when its first child is. */
-        std::vector<Insertion> cached_insertions;
+        /**
+         * Insertions of the node, created when its first child is, and reset
+         * once they are all generated.
+         */
+        std::shared_ptr<InsertionGenerator> insertion_generator;
 
-        /** Position of the next child in 'cached_insertions'. */
+        /** Rank of the insertion of the next child. */
         NodeId next_child_pos = 0;
     };
 
@@ -238,16 +315,26 @@ public:
         /**
          * Exponent of the density of an insertion in its score:
          *
-         * score = profit * density^beta * number_of_items^(-gamma)
+         * score = value * density^beta * number_of_items^(-gamma)
          *
-         * where the density is the area of the items of the block divided by
-         * the area of the rectangle from the corner of the empty space to the
-         * top-right corner of the block.
+         * where the value is the one of 'insertion_value' and the density is
+         * the area of the items of the block divided by the area of the
+         * rectangle from the corner of the empty space to the top-right
+         * corner of the block.
          */
         double beta = 2.0;
 
         /** Exponent of the number of items of an insertion in its score. */
         double gamma = 0.4;
+
+        /**
+         * Exponent of the profit density of a block in the value of its
+         * insertions: the area of its items is weighted by its profit per
+         * unit of area to this power. It has no effect when the profits are
+         * proportional to the areas; 1 weights the area by the density
+         * once, which amounts to the profit of the block.
+         */
+        double profit_density_exponent = 2.0;
 
         /**
          * Timer, checked during the greedy completions, which may be long.
@@ -280,7 +367,7 @@ public:
     inline bool infertile(const std::shared_ptr<Node>& node) const
     {
         return node->next_child_pos > 0
-            && node->next_child_pos >= (NodeId)node->cached_insertions.size();
+            && node->insertion_generator == nullptr;
     }
 
     inline bool leaf(const std::shared_ptr<Node>& node) const
@@ -398,6 +485,15 @@ private:
     std::vector<Block> blocks_;
 
     /**
+     * For each item type, true iff its consumption of a resource of the bin
+     * type depends on the number of its copies already in the bin.
+     */
+    std::vector<bool> copy_dependent_resource_consumptions_;
+
+    /** Buffer of 'insertion_resource_consumption'. */
+    mutable std::vector<double> insertion_resource_consumption_;
+
+    /**
      * Rectangles covering the obstacles of the bin, cut out of the empty
      * spaces of the root node.
      */
@@ -440,16 +536,35 @@ private:
             const EmptySpace& space) const;
 
     /**
-     * Compute the insertions of the node in its selected empty space; the
-     * empty spaces in which no block can be inserted are removed from the
-     * node.
+     * Compute the insertion of rank 'rank' (0 for the best one) of the node
+     * in its selected empty space; the empty spaces in which no block can be
+     * inserted are removed from the node.
      *
-     * If 'only_best' is 'true', only the insertion with the best score is
-     * returned.
+     * Return 'false' if the node has at most 'rank' insertions.
      */
-    std::vector<Insertion> insertions(
+    bool insertion(
             Node& node,
-            bool only_best) const;
+            InsertionGenerator& generator,
+            NodeId rank,
+            Insertion& insertion) const;
+
+    /**
+     * Select the empty space of the node and compute its candidate blocks
+     * and its supporting parts.
+     */
+    void select_empty_space(
+            const Node& node,
+            InsertionGenerator& generator) const;
+
+    /**
+     * Compute the best insertion of a block in the selected empty space;
+     * 'block_id' is -1 in the returned insertion if the block can't be
+     * inserted there.
+     */
+    Insertion best_insertion(
+            const Node& node,
+            const InsertionGenerator& generator,
+            ItemPos block_id) const;
 
     /**
      * Return true iff a block may be packed in a node: it doesn't use more
@@ -461,10 +576,35 @@ private:
             const Block& block) const;
 
     /**
+     * Consumption of each resource of the bin type by the items of 'block'
+     * if it is packed in 'node': 'Block::resource_consumption', shifted for
+     * the item types whose consumption depends on the number of their copies
+     * already in 'node' (see 'shifted_resource_consumption').
+     *
+     * The returned reference may be invalidated by the next call.
+     */
+    const std::vector<double>& insertion_resource_consumption(
+            const Node& node,
+            const Block& block) const;
+
+    /**
      * Profit of packing a block in a node: the profit of its items minus the
      * penalties of the penalized resources whose capacity it exceeds first.
      */
     Profit insertion_profit(
+            const Node& node,
+            const Block& block) const;
+
+    /**
+     * Value of packing a block in a node in the score of its insertions.
+     *
+     * Generalization of the volume of the items of the block of the fitness
+     * function of Guesser et al. (2026) to profits different from the areas:
+     * the area of the items weighted by their profit density. When the
+     * profits are proportional to the areas, all the blocks have the same
+     * density, and the order of the insertions is the one of the paper.
+     */
+    double insertion_value(
             const Node& node,
             const Block& block) const;
 

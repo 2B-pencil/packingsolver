@@ -48,6 +48,7 @@ BranchingScheme::BranchingScheme(
     predecessors_1_(instance.number_of_item_types()),
     predecessors_2_(instance.number_of_item_types())
 {
+    copy_dependent_resource_consumptions_ = copy_dependent_resource_consumptions(instance_);
     // Compute bin_type_ids_ and previous_bins_area_.
     //
     // For the Knapsack objective, bins are considered by increasing space,
@@ -100,6 +101,10 @@ BranchingScheme::BranchingScheme(
                     && dominates(item_type_id, item_type_id_2)) {
                 continue;
             }
+            // Packing one before the other may matter if they don't
+            // consume the resources in the same way.
+            if (!same_resource_consumptions(instance_, item_type_id, item_type_id_2))
+                continue;
 
             if ((item_type.rect.x == item_type_2.rect.x
                         && item_type.rect.y == item_type_2.rect.y
@@ -357,7 +362,7 @@ BranchingScheme::Node BranchingScheme::child_tmp(
                 node.last_bin_resource_consumption[resource_id] = consumption;
                 // The bin is empty before this insertion, so any crossing here
                 // is necessarily the first one.
-                if (resource.penalize && consumption > resource.capacity)
+                if (resource.penalize && strictly_greater_resource(consumption, resource.capacity, resource.tolerance))
                     node.profit -= resource.penalty;
             }
             node.last_bin_item_number_of_copies[insertion.item_type_id] = 1;
@@ -374,8 +379,8 @@ BranchingScheme::Node BranchingScheme::child_tmp(
                 node.last_bin_resource_consumption[resource_id]
                     += schedule_consumption(schedule, item_copy);
                 if (resource.penalize
-                        && node.last_bin_resource_consumption[resource_id] > resource.capacity
-                        && previous_consumption <= resource.capacity) {
+                        && strictly_greater_resource(node.last_bin_resource_consumption[resource_id], resource.capacity, resource.tolerance)
+                        && !strictly_greater_resource(previous_consumption, resource.capacity, resource.tolerance)) {
                     node.profit -= resource.penalty;
                 }
             }
@@ -936,7 +941,7 @@ void BranchingScheme::insertion_item(
                     = resource.item_consumptions[item_resource_consumption.consumption_pos].second;
                 double consumption = parent->last_bin_resource_consumption[resource_id]
                     + schedule_consumption(schedule, item_copy);
-                if (consumption > resource.capacity * PSTOL)
+                if (strictly_greater_resource(consumption, resource.capacity, resource.tolerance))
                     return;
             }
         } else {
@@ -948,7 +953,7 @@ void BranchingScheme::insertion_item(
                 const std::vector<double>& schedule
                     = resource.item_consumptions[item_resource_consumption.consumption_pos].second;
                 double consumption = schedule_consumption(schedule, 0);
-                if (consumption > resource.capacity * PSTOL)
+                if (strictly_greater_resource(consumption, resource.capacity, resource.tolerance))
                     return;
             }
         }

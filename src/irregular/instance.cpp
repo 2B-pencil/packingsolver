@@ -1,5 +1,6 @@
 #include "packingsolver/irregular/instance.hpp"
 
+#include <cmath>
 #include <sstream>
 #include <iomanip>
 
@@ -817,6 +818,10 @@ void Instance::write(
     std::stringstream objective_ss;
     objective_ss << objective();
     json["objective"] = objective_ss.str();
+    if (std::isfinite(knapsack_goal()))
+        json["knapsack_goal"] = knapsack_goal();
+    if (std::isfinite(knapsack_cutoff()))
+        json["knapsack_cutoff"] = knapsack_cutoff();
 
     // Export bins.
     for (BinTypeId bin_type_id = 0;
@@ -844,6 +849,7 @@ void Instance::write(
             const Resource& resource = bin_type.resource(resource_id);
             nlohmann::json json_resource;
             json_resource["capacity"] = resource.capacity;
+            json_resource["tolerance"] = resource.tolerance;
             json_resource["penalize"] = resource.penalize;
             json_resource["penalty"] = resource.penalty;
             json_resource["consumptions"] = nlohmann::json::array();

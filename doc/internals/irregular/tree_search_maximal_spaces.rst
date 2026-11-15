@@ -51,7 +51,7 @@ The bin is also decomposed into trapezoids: a strip below the bin, a strip above
 **Blocks.** A block is a set of items with fixed relative positions. The blocks are:
 
 * one block for each item type in each of its orientations, with a single item;
-* the blocks of the :ref:`periodic packings <internals_irregular_tree_search_periodic_packing>` of the instance, that is, only for the item types with many copies. The blocks of a single item, and the ones aligning the bounding boxes of the items on a grid, are not kept: packing these items one by one does at least as well on their actual shapes. If a periodic block uses an orientation which is not among the orientations of its item type, the trapezoid set of this orientation is built.
+* the :ref:`blocks <internals_irregular_blocks>` of more than one item built from the :ref:`periodic packings <internals_irregular_tree_search_periodic_packing>` of the instance (the tilings and the clipped lattice blocks), that is, only for the item types with many copies. The grid blocks and the framed blocks are not kept: their items are placed using their bounding boxes only, and packing these items one by one does at least as well on their actual shapes. If a periodic block uses an orientation which is not among the orientations of its item type, the trapezoid set of this orientation is built.
 
 The trapezoids of a block are the trapezoids of its items, shifted by their positions in the block. A block is described by:
 
@@ -108,7 +108,7 @@ The insertions of a node are computed as follows.
 
 **2. Candidate blocks.** The candidate blocks are the valid blocks which may fit in the selected empty space.
 
-**3. Candidate supporting parts.** The candidate supporting parts are the ones which touch the bottom side of the empty space: they overlap it horizontally, and their lowest point is at or below it while their highest point is at or above it. They are searched among the supporting parts of the bin and of the blocks already packed (only for the blocks whose bounding box crosses the bottom side of the empty space). The bottom side of an empty space is usually the top of a rectangle covering an item, which is also the top of the item, so the supporting part of the item at the top of this rectangle touches it.
+**3. Candidate supporting parts.** The candidate supporting parts are the ones which touch the bottom side of the empty space: they overlap it horizontally, and their lowest point is at or below it while their highest point is at or above it. They are searched among the supporting parts of the bin and of the blocks already packed (only for the blocks for which the bounding box of their supporting parts crosses the bottom side of the empty space; the supporting parts are computed on the inflated shapes, so with an item-item spacing, this bounding box goes above the bounding box of the items). The bottom side of an empty space is usually the top of a rectangle covering an item, which is also the top of the item inflated by the item-item spacing, so the supporting part of the item at the top of this rectangle touches it.
 
 **4. Obstacles.** For each candidate supporting part, the trapezoids which a block resting on it may overlap are selected among the trapezoids of the node: the ones whose right is to the right of the left side of the empty space minus the width of the widest candidate block, and which overlap vertically the supporting part extended, above and below, by the height of the highest candidate block. The other trapezoids can't be reached by the slides below.
 
@@ -120,7 +120,7 @@ The insertions of a node are computed as follows.
 
 A slide is the one of the tree search (see :code:`TrapezoidSetSlider`): the block moves to the right along the supporting part, its supported part staying in contact with it, following the larger of the slopes of the two current edges (the supporting edge and the supported edge), and changing edge when it reaches the end of one of them. When a trapezoid of the block overlaps an obstacle, the block moves by the smallest distance getting it out of the obstacle; this is repeated until it overlaps no obstacle. Each move is the smallest one, so the final position is the first position along the supporting part, at or after the initial one, without overlap.
 
-The slide fails, and the position is discarded, if the end of the supporting part is reached, or if the block goes beyond the right side of the bin. The bottom and the top of the bin are obstacles, so they are respected by the slide too. Otherwise, the position is valid; it is kept if the bounding box of the block overlaps the empty space.
+The slide fails, and the position is discarded, if the end of the supporting part is reached, or if the block goes beyond the right side of the bin. The bottom and the top of the bin are obstacles, so they are respected by the slide too. Otherwise, the position is valid; it is kept if the bounding box of the block overlaps the empty space or touches its left side: a block stopped by the wall alone ends against the left side of the empty space.
 
 **6. Score.** Each position is scored by
 
@@ -130,13 +130,15 @@ The slide fails, and the position is discarded, if the end of the supporting par
 
 where:
 
-* :math:`V` is the profit of the block, minus the penalties of the *penalize* resources whose capacity it makes exceeded;
+* :math:`V` is the *value* of the block: the area :math:`A` of its items weighted by their profit density to the power :math:`k`, :math:`V = A \times (p / A)^k`, where :math:`p` is the profit of the block minus the penalties of the *penalize* resources whose capacity it makes exceeded (:math:`V = p` if :math:`p \le 0`). When the profits are proportional to the areas, :math:`V` is proportional to :math:`A`; with :math:`k = 1`, it is the profit of the block (see the :ref:`tree search with maximal spaces for rectangle <internals_rectangle_tree_search_maximal_spaces>`);
 * :math:`N` is its number of items;
 * :math:`D` is its *density*: the area of its items divided by the area of the rectangle going from the bottom-left corner of the empty space (or from the bottom-left corner of the bounding box of the block, if it is lower or more to the left) to the top-right corner of the bounding box of the block, capped at 1. It penalizes the blocks leaving free space between them and the corner of the empty space, and the blocks wasting space inside their own bounding box.
 
-By default, :math:`\beta = 2` and :math:`\gamma = 0.4`. A larger :math:`\beta` favors the dense positions, a larger :math:`\gamma` the blocks of few items.
+By default, :math:`k = 2`, :math:`\beta = 2` and :math:`\gamma = 0.4`. A larger :math:`\beta` favors the dense positions, a larger :math:`\gamma` the blocks of few items.
 
-For each block, only its best position is kept. The insertions of the node are these positions, sorted by decreasing score.
+For each block, only its best position is kept. The insertions of the node are these positions, sorted by decreasing score, then by the order of the blocks.
+
+**Score bounds.** The value of a block doesn't depend on its position. The rectangle of the density contains the bounding box of the block, so the density is at most the area of the items of the block divided by the area of its bounding box. Replacing the density by this ratio (capped at 1) gives an upper bound of the score of the block which doesn't require any slide. The insertions are therefore computed lazily: the candidate blocks are sorted by decreasing bound, and to get the insertion of rank :math:`k`, the blocks are slid in this order until :math:`k + 1` insertions are found and the bound of the next block is below the score of the insertion of rank :math:`k`. The blocks left can't be ranked before, so the insertions are the same as if all the blocks were slid. With items of very different sizes, this skips most of the slides: once a large item has a position, the small items, whose bounds are low, are not slid.
 
 **7. Failed empty spaces.** If no block has a valid position in the selected empty space, the empty space is removed from the node and the next one is selected, until an insertion is found or no empty space is left. This is valid since a block which can't be inserted in an empty space can't be inserted there later either: later, there are more items packed and fewer valid blocks.
 
@@ -154,9 +156,9 @@ If the top of the horizontal arm was sloped down to the right, the triangle woul
 Search
 ------
 
-**Greedy completion.** A node is completed greedily by applying, at each stage, its insertion of best score, until it has no insertion left. Only the best insertion is computed at each stage, but this still requires sliding all the candidate blocks, so a greedy completion costs about as many slides as the number of stages times the number of candidate blocks. The greedy completion checks the time limit at each stage, and stops early when it is reached.
+**Greedy completion.** A node is completed greedily by applying, at each stage, its insertion of best score, until it has no insertion left. Only the best insertion is computed at each stage: the candidate blocks are slid until the bound of the next one is below the best score found (see the score bounds above). The greedy completion checks the time limit at each stage, and stops early when it is reached.
 
-**Children.** The children of a node are generated one by one, in the order of the scores of its insertions. Each child is evaluated by its greedy completion: its *greedy value* is the profit of the greedy completion. The solution of a node is its greedy completion, converted back into the original frame.
+**Children.** The children of a node are generated one by one, in the order of the scores of its insertions; the insertion of each child is computed when the child is generated, so the blocks which can't be ranked among the children generated are not slid. Each child is evaluated by its greedy completion: its *greedy value* is the profit of the greedy completion. The solution of a node is its greedy completion, converted back into the original frame.
 
 **Beam search.** The tree is explored by an iterative beam search (:code:`treesearchsolver::iterative_beam_search`). At each depth, the beam keeps the nodes with the largest greedy values (then the largest profits); at most as many children as the size of the beam are generated for each node. The best solution found is the one of the node with the largest greedy value.
 
@@ -174,7 +176,8 @@ The parameters of the branching scheme (:code:`BranchingSchemeMaximalSpaces::Par
 * :code:`rectangle_approximation_ratio` (default 0.1): the initial maximum waste of the rectangles covering an item, as a ratio of its area; also the tolerance of the test "may fit";
 * :code:`maximum_number_of_rectangles` (default 8): the maximum number of rectangles covering an item;
 * :code:`use_periodic_blocks` (default true): whether to use the periodic blocks, or only the single items;
-* :code:`beta` (default 2) and :code:`gamma` (default 0.4): the exponents of the score.
+* :code:`beta` (default 2) and :code:`gamma` (default 0.4): the exponents of the score;
+* :code:`profit_density_exponent` (default 2): the exponent :math:`k` of the profit density in the value of a block.
 
 Limitations
 -----------
@@ -183,12 +186,14 @@ Limitations
 * The empty spaces are approximations of the free space: a block which only fits across several empty spaces, or whose core rectangle is too large for the empty spaces of a concavity, may be missed.
 * Only the bottom-left corner of the bin is used as anchor (in each direction), unlike in the tree search with periodic packings, where the empty space closest to any corner of the bin is selected.
 * Summing the consumptions of the blocks is exact for the uniform consumption schedules. For a non-increasing schedule, such as the ones of the cuts of the Benders decomposition, it overestimates the consumption when the copies of an item type are in several blocks: this is conservative for the resources which are not *penalize*, and may charge a penalty which the solution doesn't.
-* The greedy completions dominate the running time: since each child is evaluated by a greedy completion, which slides all the candidate blocks at each stage, the algorithm gets slow on instances with many different item types.
+* The greedy completions dominate the running time: each child is evaluated by a greedy completion, which slides at each stage the candidate blocks whose score bound isn't below the best score. When the bounds don't discriminate the blocks, for example with many different item types of similar sizes and fill rates, most of them are slid, and the algorithm gets slow.
 
 Automatic selection
 -------------------
 
-The algorithm is never selected automatically. It can be forced with :code:`--use-tree-search-maximal-spaces 1` (CLI) or :code:`use_tree_search_maximal_spaces` (Python).
+With a single bin and the :code:`knapsack` or :code:`feasibility` objective, the algorithm is run instead of the :ref:`tree search <internals_irregular_tree_search>` when many items fit in a section of the bin in both directions: the height (resp. width) of the bin divided by the mean height (resp. width) of the bounding boxes of the items is larger than :code:`many_items_in_section_threshold` (4 by default). The number of insertions of a node of the tree search may then be large, and its search may stay shallow. The instances dominated by item types with many copies are not concerned when the :ref:`tree search with periodic packings <internals_irregular_tree_search_periodic_packing>` is run alone. This also applies to the knapsack sub-problems of the algorithms for several bins. See :ref:`algorithm selection <internals_algorithm_selection>`.
+
+It can be forced with :code:`--use-tree-search-maximal-spaces 1` (CLI) or :code:`use_tree_search_maximal_spaces` (Python).
 
 Source files
 ------------

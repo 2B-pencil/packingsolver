@@ -46,7 +46,8 @@ public:
             const std::unordered_set<std::shared_ptr<const columngenerationsolver::Column>>&,
             const std::vector<columngenerationsolver::Value>& duals,
             const std::vector<std::pair<std::shared_ptr<const columngenerationsolver::Cut>, columngenerationsolver::Value>>&,
-            columngenerationsolver::PricingSolver::PricingType) override;
+            columngenerationsolver::PricingSolver::PricingType,
+            columngenerationsolver::Value) override;
 
     void set_all_columns_2e_patterns_generated() { all_columns_2e_patterns_generated_ = true; }
 
@@ -783,6 +784,8 @@ void ColumnGenerationPricingSolver::generate_1e_patterns(
             onedimensional::OptimizeParameters kp_parameters;
             kp_parameters.verbosity_level = 0;
             kp_parameters.linear_programming_solver_name = parameters_.linear_programming_solver_name;
+            if (parameters_.optimization_mode == OptimizationMode::NotAnytimeSequential)
+                kp_parameters.optimization_mode = OptimizationMode::NotAnytimeSequential;
             auto kp_output = optimize(kp_instance, kp_parameters);
             if (parameters_.timer.needs_to_end())
                 break;
@@ -954,6 +957,8 @@ void ColumnGenerationPricingSolver::generate_1n_patterns(
         onedimensional::OptimizeParameters kp_parameters;
         kp_parameters.verbosity_level = 0;
         kp_parameters.linear_programming_solver_name = parameters_.linear_programming_solver_name;
+        if (parameters_.optimization_mode == OptimizationMode::NotAnytimeSequential)
+            kp_parameters.optimization_mode = OptimizationMode::NotAnytimeSequential;
         auto kp_output = optimize(kp_instance, kp_parameters);
         if (parameters_.timer.needs_to_end())
             break;
@@ -1211,6 +1216,8 @@ void ColumnGenerationPricingSolver::generate_1ro_patterns(
         onedimensional::OptimizeParameters kp_parameters;
         kp_parameters.verbosity_level = 0;
         kp_parameters.linear_programming_solver_name = parameters_.linear_programming_solver_name;
+        if (parameters_.optimization_mode == OptimizationMode::NotAnytimeSequential)
+            kp_parameters.optimization_mode = OptimizationMode::NotAnytimeSequential;
         auto kp_output = optimize(kp_instance, kp_parameters);
         if (parameters_.timer.needs_to_end())
             break;
@@ -1462,6 +1469,8 @@ void ColumnGenerationPricingSolver::generate_2ho_patterns(
         onedimensional::OptimizeParameters kp_parameters;
         kp_parameters.verbosity_level = 0;
         kp_parameters.linear_programming_solver_name = parameters_.linear_programming_solver_name;
+        if (parameters_.optimization_mode == OptimizationMode::NotAnytimeSequential)
+            kp_parameters.optimization_mode = OptimizationMode::NotAnytimeSequential;
         auto kp_output = optimize(kp_instance, kp_parameters);
         if (parameters_.timer.needs_to_end())
             break;
@@ -1960,7 +1969,8 @@ PricingOutput ColumnGenerationPricingSolver::solve_pricing(
         const std::unordered_set<std::shared_ptr<const columngenerationsolver::Column>>&,
         const std::vector<columngenerationsolver::Value>& duals,
         const std::vector<std::pair<std::shared_ptr<const columngenerationsolver::Cut>, columngenerationsolver::Value>>&,
-        columngenerationsolver::PricingSolver::PricingType)
+        columngenerationsolver::PricingSolver::PricingType,
+        columngenerationsolver::Value)
 {
     //std::cout << "solve_pricing" << std::endl;
 

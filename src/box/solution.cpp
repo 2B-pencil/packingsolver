@@ -1,5 +1,7 @@
 #include "packingsolver/box/solution.hpp"
 
+#include "box/static_stability.hpp"
+
 #include "algorithms/staircase.hpp"
 
 #include "optimizationtools/utils/utils.hpp"
@@ -71,13 +73,13 @@ void Solution::update_indicators(
                 += schedule_consumption(
                         schedule,
                         item_type_copies_in_bin[item.item_type_id]);
-            if (bin.resource_consumption[resource_id] > resource.capacity) {
+            if (strictly_greater_resource(bin.resource_consumption[resource_id], resource.capacity, resource.tolerance)) {
                 if (resource.penalize) {
                     // Charge the penalty only once per bin, the first time
                     // consumption crosses the capacity (it never decreases
                     // afterwards, so this check would otherwise keep firing
                     // for every subsequent item added to the same bin).
-                    if (previous_consumption <= resource.capacity)
+                    if (!strictly_greater_resource(previous_consumption, resource.capacity, resource.tolerance))
                         this->item_profit_ -= resource.penalty;
                 } else {
                     this->resource_feasible_ = false;
@@ -96,6 +98,13 @@ void Solution::update_indicators(
                 ye,
                 ze);
         staircase.add(item_used_box.x, item_used_box.y, item_used_box.z);
+    }
+
+    // Update the static stability.
+    if (instance().parameters().static_stability) {
+        bin.stable = is_statically_stable(instance(), bin_type, bin.items);
+        if (!bin.stable)
+            stable_ = false;
     }
 
     // Update the leftover values. The volume used in a bin is the box from
@@ -139,6 +148,7 @@ void Solution::update_indicators(
     feasible_ = item_copies_feasible_
         && callback_feasible_
         && resource_feasible_
+        && stable_
         && (number_of_infeasible_item_copies_min_ == 0);
 }
 

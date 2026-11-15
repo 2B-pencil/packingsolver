@@ -1,6 +1,7 @@
 #pragma once
 
 #include "packingsolver/algorithms/common.hpp"
+#include "packingsolver/algorithms/resource.hpp"
 
 #include <functional>
 #include <memory>
@@ -406,6 +407,18 @@ public:
      */
     inline Profit knapsack_goal() const { return knapsack_goal_; }
 
+    /**
+     * Get the knapsack cutoff: for the 'Knapsack' objective, the solutions
+     * whose profit is below it are not useful, so the search stops as soon
+     * as the bound proves that no solution reaches it (e.g. a dual pricing
+     * problem of a column generation, which only needs a column good enough
+     * to prevent the node from being cut, or a bound proving that the node
+     * is cut). Unlike the knapsack goal, which only says when a solution is
+     * good enough, it says which solutions are not worth searching for.
+     * Minus infinity by default.
+     */
+    inline Profit knapsack_cutoff() const { return knapsack_cutoff_; }
+
     /*
      * Getters: parameters
      */
@@ -487,6 +500,17 @@ public:
 
     /** Get the number of stacks. */
     inline StackId number_of_stacks() const { return (StackId)stack_offsets_.size() - 1; }
+
+    /**
+     * Get the number of stacks containing at least one item type.
+     *
+     * The stacks don't constrain the order of the items iff it is equal to
+     * the number of item types: each item type is then alone in its stack.
+     * Some stacks may be empty, for example in a sub-instance whose item
+     * types keep the ids of their stacks in the original instance (see
+     * 'InstanceBuilder::add_item_type_from_original_instance').
+     */
+    inline StackId number_of_non_empty_stacks() const { return number_of_non_empty_stacks_; }
 
     /** Get the size of stack s. */
     inline ItemPos stack_size(StackId s) const { return stack_offsets_[s + 1] - stack_offsets_[s]; }
@@ -658,6 +682,9 @@ private:
     /** Knapsack goal. */
     Profit knapsack_goal_ = std::numeric_limits<Profit>::infinity();
 
+    /** Knapsack cutoff. */
+    Profit knapsack_cutoff_ = -std::numeric_limits<Profit>::infinity();
+
     /** Parameters. */
     Parameters parameters_;
 
@@ -698,6 +725,9 @@ private:
     /** stack_offsets_[s] = start of stack s in item_type_ids_;
      *  stack_offsets_.size() = number_of_stacks() + 1 (sentinel at end). */
     std::vector<ItemPos> stack_offsets_;
+
+    /** Number of stacks containing at least one item type. */
+    StackId number_of_non_empty_stacks_ = 0;
 
     /** Total item area. */
     Area item_area_ = 0;

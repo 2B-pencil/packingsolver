@@ -146,6 +146,7 @@ void bind_box(nb::module_& m)
         .def("set_weight_tolerance", &InstanceBuilder::set_weight_tolerance, nb::arg("weight_tolerance"))
         .def("set_leftover_mode", &InstanceBuilder::set_leftover_mode, nb::arg("leftover_mode"))
         .def("set_leftover_all_bins", &InstanceBuilder::set_leftover_all_bins, nb::arg("leftover_all_bins"))
+        .def("set_static_stability", &InstanceBuilder::set_static_stability, nb::arg("static_stability"))
         // Bin types.
         .def("add_bin_type",
                 [](InstanceBuilder& instance_builder,
@@ -182,6 +183,8 @@ void bind_box(nb::module_& m)
                 "- copies_min: the minimum number of copies of the bin type.")
         .def("add_bin_type_resource", &InstanceBuilder::add_bin_type_resource,
                 nb::arg("bin_type_id"), nb::arg("capacity"), nb::arg("penalize") = false, nb::arg("penalty") = 0.0)
+        .def("set_bin_type_resource_tolerance", &InstanceBuilder::set_bin_type_resource_tolerance,
+                nb::arg("bin_type_id"), nb::arg("resource_id"), nb::arg("tolerance"))
         .def("add_resource_consumption", &InstanceBuilder::add_resource_consumption,
                 nb::arg("bin_type_id"), nb::arg("resource_id"), nb::arg("item_type_id"), nb::arg("schedule"))
         .def("set_bin_types_infinite_x", &InstanceBuilder::set_bin_types_infinite_x)
@@ -259,13 +262,15 @@ void bind_box(nb::module_& m)
         .def_ro("items", &SolutionBin::items)
         .def_ro("weight", &SolutionBin::weight)
         .def_ro("profit", &SolutionBin::profit)
-        .def_ro("resource_consumption", &SolutionBin::resource_consumption);
+        .def_ro("resource_consumption", &SolutionBin::resource_consumption)
+        .def_ro("stable", &SolutionBin::stable);
 
     nb::class_<Solution>(m, "Solution")
         // Feasibility.
         .def("callback_feasible", &Solution::callback_feasible)
         .def("feasible", &Solution::feasible)
         .def("resource_feasible", &Solution::resource_feasible)
+        .def("stable", &Solution::stable)
         // Bins.
         .def("number_of_bins", &Solution::number_of_bins)
         .def("number_of_different_bins", &Solution::number_of_different_bins)

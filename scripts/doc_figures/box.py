@@ -165,6 +165,123 @@ def figure_maximal_spaces():
     fig.write(SVG_DIR + "/" + PREFIX + "maximal_spaces.svg")
 
 
+################################################################################
+# Static stability: repair of a solution.
+################################################################################
+
+STABILITY_BIN = (12, 4, 9)
+# Items of the solution of the search; C, E and F float. The items span the
+# whole bin along y, so that the bin is seen as in two dimensions.
+STABILITY_ITEMS = {
+    "A": (0, 0, 0, 4, 4, 3),
+    "B": (4, 0, 0, 4, 4, 2),
+    "D": (8, 0, 0, 4, 4, 4),
+    "C": (0, 0, 4, 5, 4, 2),
+    "E": (4, 0, 6, 4, 4, 2),
+    "F": (5, 0, 8, 2, 4, 1),
+}
+# After the drop: C lands on A, E on C and F on E. The center of gravity of E
+# is beyond its contact with C, so E tips, and F rests on E.
+STABILITY_DROPPED_Z = {"C": 3, "E": 5, "F": 7}
+STABILITY_UNBALANCED = {"E", "F"}
+
+
+def figure_static_stability():
+    # Seen from the beginning of the y-axis: the items span the whole bin
+    # along y.
+    fig = figure.Figure(unit=20)
+    step = 15
+    lx, _, lz = STABILITY_BIN
+    steps = [
+        ("solution of the search", {}, set(), set()),
+        ("after the drop", STABILITY_DROPPED_Z, STABILITY_UNBALANCED, set()),
+        ("after the removal", STABILITY_DROPPED_Z, set(), STABILITY_UNBALANCED),
+    ]
+    for k, (title, dropped_z, red, removed) in enumerate(steps):
+        ox = k * step
+        for name, (x, _, z, dx, _, dz) in STABILITY_ITEMS.items():
+            if name in removed:
+                continue
+            z = dropped_z.get(name, z)
+            fig.rect(ox + x, z, dx, dz, name, RED if name in red else BLUE)
+        if red:
+            # Vertical line below the center of gravity of E, beyond its
+            # contact with C.
+            x, _, _, dx, _, _ = STABILITY_ITEMS["E"]
+            z = dropped_z["E"]
+            fig.polyline(
+                    [(ox + x + dx / 2, z), (ox + x + dx / 2, z - 1.5)],
+                    "strokeColor=#b85450;dashed=1;strokeWidth=2;")
+        fig.rect(ox, 0, lx, lz, "", "fillColor=none;strokeColor=#000000;strokeWidth=2;")
+        fig.text(ox + lx / 2, -0.6, "x", w=0.6)
+        fig.text(ox - 0.6, lz / 2, "z", w=0.6)
+        fig.text(ox + lx / 2, -1.6, title, w=12)
+    fig.write(SVG_DIR + "/" + PREFIX + "static_stability_repair.svg")
+
+
+################################################################################
+# Static stability: examples.
+################################################################################
+
+# Examples of the tests of the static stability, seen from the beginning of
+# the y-axis (the items span the whole bin along y): title, stable, bin
+# (length along x, height), and items (x, z, length along x, height, falls).
+# The weight of an item is its volume, except for the heavy item.
+STABILITY_EXAMPLES = [
+    ("overhang too large", False, (20, 20), [
+        (0, 0, 10, 10, False),
+        (6, 10, 10, 10, True),
+    ]),
+    ("bridge", True, (30, 20), [
+        (0, 0, 5, 10, False),
+        (25, 0, 5, 10, False),
+        (0, 10, 30, 5, False),
+    ]),
+    ("counterweight", True, (20, 30), [
+        (0, 0, 10, 10, False),
+        (2, 10, 18, 5, False),
+        (2, 15, 8, 10, False),
+    ]),
+    ("light item on an overhang", True, (20, 30), [
+        (0, 0, 10, 10, False),
+        (4, 10, 10, 10, False),
+        (10, 20, 4, 10, False),
+    ]),
+    ("heavy item on an overhang", False, (20, 30), [
+        (0, 0, 10, 10, False),
+        (4, 10, 10, 10, True),
+        (10, 20, 4, 10, True),
+    ]),
+]
+
+
+def figure_static_stability_examples():
+    fig = figure.Figure(unit=5)
+    ox = 0
+    for title, stable, (lx, lz), items in STABILITY_EXAMPLES:
+        for x, z, dx, dz, falls in items:
+            fig.rect(ox + x, z, dx, dz, "", RED if falls else BLUE)
+        # Vertical lines below the centers of gravity of the items which
+        # aren't on the floor.
+        for x, z, dx, dz, falls in items:
+            if z == 0:
+                continue
+            fig.polyline(
+                    [(ox + x + dx / 2, z + dz / 2), (ox + x + dx / 2, z - 3)],
+                    "strokeColor={};dashed=1;strokeWidth=2;".format(
+                        "#b85450" if falls else "#6c8ebf"))
+        if title.startswith("heavy"):
+            fig.text(ox + 6, 25, "heavy", w=8)
+        fig.rect(ox, 0, lx, lz, "", "fillColor=none;strokeColor=#000000;strokeWidth=2;")
+        fig.text(ox + lx / 2, -4, title, w=lx + 8)
+        fig.text(ox + lx / 2, -9, "stable" if stable else "unstable", w=lx + 8,
+                 extra="fontColor={};".format("#6c8ebf" if stable else "#b85450"))
+        ox += lx + 10
+    fig.write(SVG_DIR + "/" + PREFIX + "static_stability_examples.svg")
+
+
 if __name__ == "__main__":
     figure_tree_search()
     figure_maximal_spaces()
+    figure_static_stability()
+    figure_static_stability_examples()

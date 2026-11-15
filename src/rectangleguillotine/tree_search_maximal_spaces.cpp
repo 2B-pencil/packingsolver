@@ -3,6 +3,7 @@
 #include "rectangleguillotine/sequential_feasibility.hpp"
 #include "rectangleguillotine/solution_builder.hpp"
 #include "packingsolver/rectangleguillotine/algorithm_formatter.hpp"
+#include "packingsolver/algorithms/resource.hpp"
 #include "algorithms/thread_pool.hpp"
 #include "treesearchsolver/iterative_beam_search.hpp"
 
@@ -41,6 +42,72 @@ BranchingSchemeMaximalSpaces::BranchingSchemeMaximalSpaces(
         if (!bin_type.resource(resource_id).penalize)
             has_hard_resources_ = true;
     }
+    copy_dependent_resource_consumptions_
+        = copy_dependent_resource_consumptions(instance_)[bin_type_id];
+
+    // Reachable lengths. A row of items separated by cuts is as wide as the
+    // sum of the widths of its items plus a cut thickness per item, minus
+    // one cut thickness.
+    for (int dimension = 0; dimension < 2; ++dimension) {
+        Length bin_length = (dimension == 0)? bin_rect_.w: bin_rect_.h;
+        Length maximum_length = bin_length + cut_thickness_;
+        std::vector<uint8_t> reachable(maximum_length + 1, false);
+        reachable[0] = true;
+        for (ItemTypeId item_type_id = 0;
+                item_type_id < instance_.number_of_item_types();
+                ++item_type_id) {
+            const ItemType& item_type = instance_.item_type(item_type_id);
+            int number_of_rotations = item_type.oriented? 1: 2;
+            for (int rotation = 0; rotation < number_of_rotations; ++rotation) {
+                bool rotate = (rotation == 1);
+                Length item_length = cut_thickness_ + ((dimension == 0)?
+                        item_type.width(rotate):
+                        item_type.height(rotate));
+                if (item_length > maximum_length)
+                    continue;
+                ItemPos number_of_copies = (std::min)(
+                        item_type.copies,
+                        (ItemPos)(maximum_length / item_length));
+                for (ItemPos copy = 0; copy < number_of_copies; ++copy) {
+                    bool changed = false;
+                    for (Length length = maximum_length;
+                            length >= item_length;
+                            --length) {
+                        if (!reachable[length] && reachable[length - item_length]) {
+                            reachable[length] = true;
+                            changed = true;
+                        }
+                    }
+                    if (!changed)
+                        break;
+                }
+            }
+        }
+        std::vector<Length>& max_reachable_lengths = (dimension == 0)?
+            max_reachable_widths_:
+            max_reachable_heights_;
+        max_reachable_lengths.resize(bin_length + 1, 0);
+        Length max_reachable_length = 0;
+        for (Length length = 1; length <= bin_length; ++length) {
+            if (reachable[length + cut_thickness_])
+                max_reachable_length = length;
+            max_reachable_lengths[length] = max_reachable_length;
+        }
+    }
+}
+
+const std::vector<double>& BranchingSchemeMaximalSpaces::insertion_resource_consumption(
+        const Node& node,
+        const Block& block) const
+{
+    return shifted_resource_consumption(
+            instance_,
+            instance_.bin_type_id(0),
+            copy_dependent_resource_consumptions_,
+            node.item_number_of_copies,
+            block.item_copies,
+            block.resource_consumption,
+            insertion_resource_consumption_);
 }
 
 bool BranchingSchemeMaximalSpaces::block_resource_feasible(
@@ -49,43 +116,89 @@ bool BranchingSchemeMaximalSpaces::block_resource_feasible(
 {
     if (!has_hard_resources_)
         return true;
-    const BinType& bin_type = instance_.bin_type(instance_.bin_type_id(0));
-    for (ResourceId resource_id = 0;
-            resource_id < bin_type.number_of_resources();
-            ++resource_id) {
-        const Resource& resource = bin_type.resource(resource_id);
-        if (resource.penalize)
-            continue;
-        if (node.resource_consumption[resource_id]
-                + block.resource_consumption[resource_id]
-                > resource.capacity) {
-            return false;
-        }
-    }
-    return true;
+    return resource_feasible(
+            instance_,
+            instance_.bin_type_id(0),
+            node.resource_consumption,
+            insertion_resource_consumption(node, block));
 }
 
 Profit BranchingSchemeMaximalSpaces::insertion_profit(
         const Node& node,
         const Block& block) const
 {
-    Profit profit = block.item_profit;
-    const BinType& bin_type = instance_.bin_type(instance_.bin_type_id(0));
-    for (ResourceId resource_id = 0;
-            resource_id < bin_type.number_of_resources();
-            ++resource_id) {
-        const Resource& resource = bin_type.resource(resource_id);
-        if (!resource.penalize)
-            continue;
-        double previous_consumption = node.resource_consumption[resource_id];
-        if (previous_consumption > resource.capacity)
-            continue;
-        if (previous_consumption + block.resource_consumption[resource_id]
-                > resource.capacity) {
-            profit -= resource.penalty;
-        }
+    if (node.resource_consumption.empty())
+        return block.item_profit;
+    return block.item_profit - resource_penalty(
+            instance_,
+            instance_.bin_type_id(0),
+            node.resource_consumption,
+            insertion_resource_consumption(node, block));
+}
+
+Area BranchingSchemeMaximalSpaces::usable_area(
+        Length width,
+        Length height) const
+{
+    if (width <= 0 || height <= 0)
+        return 0;
+    width = (std::min)(width, bin_rect_.w);
+    height = (std::min)(height, bin_rect_.h);
+    return (Area)max_reachable_widths_[width] * max_reachable_heights_[height];
+}
+
+double BranchingSchemeMaximalSpaces::insertion_loss_factor(
+        const EmptySpace& space,
+        const Block& block,
+        bool vertical_first) const
+{
+    Length right_width = space.width - block.rect.w - cut_thickness_;
+    Length above_height = space.height - block.rect.h - cut_thickness_;
+    Area area = block.item_area;
+    if (vertical_first) {
+        area += usable_area(right_width, space.height);
+        area += usable_area(block.rect.w, above_height);
+    } else {
+        area += usable_area(space.width, above_height);
+        area += usable_area(right_width, block.rect.h);
     }
-    return profit;
+    return (double)area / space.area();
+}
+
+double BranchingSchemeMaximalSpaces::insertion_guide(
+        const Node& node,
+        const EmptySpace& space,
+        const Block& block,
+        bool vertical_first) const
+{
+    double profit = insertion_profit(node, block);
+    if (!parameters_.use_loss_factor) {
+        // The insertions of a node are all in the same space: dividing by
+        // the area of the space would order them by profit, so that the
+        // large blocks come first, whatever the waste they leave.
+        if (profit <= 0)
+            return profit / block.rect.area();
+        return (double)block.item_area / block.rect.area() * std::pow(
+                profit / block.item_area,
+                parameters_.profit_density_exponent);
+    }
+
+    // Fitness of Guesser et al. (2026), without the contact factor. The loss
+    // factor counts the waste of the block and the waste that it leaves in
+    // the two URSs of the insertion.
+    double value = profit;
+    if (value > 0) {
+        value = block.item_area * std::pow(
+                value / block.item_area,
+                parameters_.profit_density_exponent);
+    }
+    return value
+        * std::pow(
+                insertion_loss_factor(space, block, vertical_first),
+                parameters_.loss_factor_exponent)
+        * std::pow(
+                (double)block.number_of_items,
+                -parameters_.number_of_items_exponent);
 }
 
 bool BranchingSchemeMaximalSpaces::cut_is_vertical(
@@ -97,6 +210,13 @@ bool BranchingSchemeMaximalSpaces::cut_is_vertical(
         return even_depth;
     else  // Horizontal
         return !even_depth;
+}
+
+bool BranchingSchemeMaximalSpaces::first_cut_can_be_flipped(Depth depth) const
+{
+    // The deepest nodes of the insertion, the block area and the URS next to
+    // it, are 2 depths below the wrapper.
+    return depth + 3 <= instance_.parameters().number_of_stages;
 }
 
 ItemPos BranchingSchemeMaximalSpaces::find_best_space(const Node& node) const
@@ -159,16 +279,20 @@ BranchingSchemeMaximalSpaces::insertions(
     ItemPos space_idx = find_best_space(*parent);
     const EmptySpace& space = parent->empty_spaces[space_idx];
 
+    // Each block is inserted with both orientations of the first cut in the
+    // URS. At the root, they are given by the cut orientation of the bin.
+    // Otherwise, the cut orientation of the bin is fixed, and the first cut
+    // has either the orientation of the depth of the URS, or the opposite
+    // one.
     bool generate_both = (space.cut_orientation == CutOrientation::Any);
+    bool generate_flipped = !generate_both
+        && first_cut_can_be_flipped(space.depth);
 
     BinTypeId bin_type_id = instance_.bin_type_id(0);
     for (ItemPos block_id: parent->valid_block_ids) {
         const Block& block = blocks_[bin_type_id][block_id];
         if (block.rect.w > space.width || block.rect.h > space.height)
             continue;
-        double guide = (space.area() > 0)?
-            (double)insertion_profit(*parent, block) / space.area():
-            0.0;
         {
             Insertion ins;
             ins.block_id = block_id;
@@ -176,7 +300,11 @@ BranchingSchemeMaximalSpaces::insertions(
             ins.cut_orientation = generate_both?
                 CutOrientation::Vertical:
                 space.cut_orientation;
-            ins.guide = guide;
+            ins.guide = insertion_guide(
+                    *parent,
+                    space,
+                    block,
+                    cut_is_vertical(space.depth, ins.cut_orientation));
             insertions_.push_back(ins);
         }
         if (generate_both) {
@@ -184,7 +312,24 @@ BranchingSchemeMaximalSpaces::insertions(
             ins.block_id = block_id;
             ins.space_id = space_idx;
             ins.cut_orientation = CutOrientation::Horizontal;
-            ins.guide = guide;
+            ins.guide = insertion_guide(
+                    *parent,
+                    space,
+                    block,
+                    cut_is_vertical(space.depth, ins.cut_orientation));
+            insertions_.push_back(ins);
+        }
+        if (generate_flipped) {
+            Insertion ins;
+            ins.block_id = block_id;
+            ins.space_id = space_idx;
+            ins.cut_orientation = space.cut_orientation;
+            ins.flip_first_cut = true;
+            ins.guide = insertion_guide(
+                    *parent,
+                    space,
+                    block,
+                    cut_is_vertical(space.depth + 1, ins.cut_orientation));
             insertions_.push_back(ins);
         }
     }
@@ -192,11 +337,13 @@ BranchingSchemeMaximalSpaces::insertions(
     std::sort(
             insertions_.begin(),
             insertions_.end(),
-            [](const Insertion& ins_1, const Insertion& ins_2) {
+            [this, &space](const Insertion& ins_1, const Insertion& ins_2) {
                 if (ins_1.guide != ins_2.guide)
                     return ins_1.guide > ins_2.guide;
-                // Vertical (enum value 1) > Horizontal (enum value 0): Vertical first.
-                return ins_1.cut_orientation > ins_2.cut_orientation;
+                // Vertical first cut first.
+                bool vertical_first_1 = (cut_is_vertical(space.depth, ins_1.cut_orientation) != ins_1.flip_first_cut);
+                bool vertical_first_2 = (cut_is_vertical(space.depth, ins_2.cut_orientation) != ins_2.flip_first_cut);
+                return vertical_first_1 && !vertical_first_2;
             });
 
     parent->cached_insertions = insertions_;
@@ -226,9 +373,7 @@ BranchingSchemeMaximalSpaces::best_insertion(Node& node) const
         const Block& block = blocks_[bin_type_id][block_id];
         if (block.rect.w > space.width || block.rect.h > space.height)
             continue;
-        double guide = (space.area() > 0)?
-            (double)insertion_profit(node, block) / space.area():
-            0.0;
+        double guide = insertion_guide(node, space, block, cut_is_vertical(space.depth, co));
         if (guide > best_guide) {
             best_guide = guide;
             best.block_id = block_id;
@@ -252,21 +397,29 @@ void BranchingSchemeMaximalSpaces::apply_insertion(
     Coord bl = space.bl_corner;
     Depth d = space.depth;
     CutOrientation co = insertion.cut_orientation;
+    // A flipped first cut is made in a node covering the URS, one depth
+    // deeper.
+    if (insertion.flip_first_cut)
+        d++;
 
     // Record placement.
     Node::PlacedBlock pb;
     pb.block_id = insertion.block_id;
     pb.bl_corner = bl;
     pb.cut_orientation = co;
+    pb.flip_first_cut = insertion.flip_first_cut;
     node.placed_blocks.push_back(pb);
 
     // Update the profit before the resource consumptions: the penalties
-    // depend on the previous consumptions.
+    // depend on the previous consumptions. Both depend on the copies already
+    // in the node: update them before the item counts.
     node.profit += insertion_profit(node, block);
+    const std::vector<double>& block_resource_consumption
+        = insertion_resource_consumption(node, block);
     for (ResourceId resource_id = 0;
             resource_id < (ResourceId)node.resource_consumption.size();
             ++resource_id) {
-        node.resource_consumption[resource_id] += block.resource_consumption[resource_id];
+        node.resource_consumption[resource_id] += block_resource_consumption[resource_id];
     }
 
     // Update item counts.
@@ -707,26 +860,29 @@ Solution BranchingSchemeMaximalSpaces::to_solution(
         urs_list.push_back({root_space, 0});
     }
 
-    // Mirror apply_insertion's valid-block pruning so that the replay's
-    // min-area selection is identical to the search's find_best_space.
-    std::vector<ItemPos> replay_item_copies(instance_.number_of_item_types(), 0);
-    std::vector<ItemPos> replay_valid_block_ids((ItemPos)blocks_[bin_type_id].size());
-    std::iota(replay_valid_block_ids.begin(), replay_valid_block_ids.end(), 0);
-
-    // Replay each placed block in placement order (same min-area selection
-    // as the search) and build the cut tree in cut_nodes.
+    // Replay each placed block in placement order and build the cut tree in
+    // cut_nodes.
     for (const Node::PlacedBlock& pb: greedy_node.placed_blocks) {
-        // Select min-area URS (mirrors find_best_space).
+        // Select the URS of the block: the one whose bottom-left corner is
+        // the one of the block, since the URSs don't overlap. Selecting it
+        // again as the search does would require replaying the removal of
+        // the URSs in which no valid block fits, which depends on the
+        // resources.
         ItemPos best_idx = -1;
-        Area best_area = std::numeric_limits<Area>::max();
-        Length best_dist = std::numeric_limits<Length>::max();
         for (ItemPos idx = 0; idx < (ItemPos)urs_list.size(); ++idx) {
             const EmptySpace& space = urs_list[idx].space;
-            Area area  = space.area();
-            Length dist = space.bl_corner.x + space.bl_corner.y;
-            bool is_better = (area < best_area)
-                || (area == best_area && dist < best_dist);
-            if (is_better) { best_idx = idx; best_area = area; best_dist = dist; }
+            if (space.bl_corner.x == pb.bl_corner.x
+                    && space.bl_corner.y == pb.bl_corner.y) {
+                best_idx = idx;
+                break;
+            }
+        }
+        if (best_idx == -1) {
+            throw std::logic_error(
+                    FUNC_SIGNATURE + ": "
+                    "no empty space at the position of a placed block; "
+                    "x: " + std::to_string(pb.bl_corner.x) + "; "
+                    "y: " + std::to_string(pb.bl_corner.y) + ".");
         }
 
         const EmptySpace& urs = urs_list[best_idx].space;
@@ -737,6 +893,16 @@ Solution BranchingSchemeMaximalSpaces::to_solution(
         Length h_b = block.rect.h;
         Depth d    = urs.depth;
         CutOrientation co = pb.cut_orientation;
+
+        // Flipped first cut: wrap the URS in a node covering it, one depth
+        // deeper.
+        if (pb.flip_first_cut) {
+            ItemPos wrap_idx = (ItemPos)cut_nodes.size();
+            { CutNode cn; cn.depth=d+1; cn.l=urs.xs(); cn.r=urs.xe(); cn.b=urs.ys(); cn.t=urs.ye(); cut_nodes.push_back(cn); }
+            cut_nodes[urs_node_idx].children.push_back(wrap_idx);
+            urs_node_idx = wrap_idx;
+            d++;
+        }
         bool vertical_first = cut_is_vertical(d, co);
 
         std::vector<UrsEntry> new_urs;
@@ -810,45 +976,6 @@ Solution BranchingSchemeMaximalSpaces::to_solution(
         urs_list.erase(urs_list.begin() + best_idx);
         for (UrsEntry& new_entry: new_urs)
             urs_list.push_back(new_entry);
-
-        // Mirror apply_insertion: update valid blocks then prune dead URSs.
-        for (const std::pair<ItemTypeId, ItemPos>& item_copy: block.item_copies)
-            replay_item_copies[item_copy.first] += item_copy.second;
-        std::vector<ItemPos> new_valid;
-        new_valid.reserve(replay_valid_block_ids.size());
-        for (ItemPos block_id: replay_valid_block_ids) {
-            const Block& candidate = blocks_[bin_type_id][block_id];
-            bool valid = true;
-            for (const std::pair<ItemTypeId, ItemPos>& item_copy: candidate.item_copies) {
-                if (replay_item_copies[item_copy.first] + item_copy.second
-                        > instance_.item_type(item_copy.first).copies) {
-                    valid = false;
-                    break;
-                }
-            }
-            if (valid)
-                new_valid.push_back(block_id);
-        }
-        replay_valid_block_ids = std::move(new_valid);
-
-        ItemPos prune_idx = 0;
-        while (prune_idx < (ItemPos)urs_list.size()) {
-            bool has_fitting_block = false;
-            for (ItemPos block_id: replay_valid_block_ids) {
-                const Block& candidate = blocks_[bin_type_id][block_id];
-                if (candidate.rect.w <= urs_list[prune_idx].space.width
-                        && candidate.rect.h <= urs_list[prune_idx].space.height) {
-                    has_fitting_block = true;
-                    break;
-                }
-            }
-            if (!has_fitting_block) {
-                urs_list[prune_idx] = urs_list.back();
-                urs_list.pop_back();
-            } else {
-                ++prune_idx;
-            }
-        }
     }
 
     // DFS traversal of cut_nodes feeding SolutionBuilder.

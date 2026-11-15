@@ -40,7 +40,13 @@ struct Output: packingsolver::Output<Instance, Solution>
     /** True if the instance has been proven infeasible. */
     bool is_proven_infeasible = false;
 
-    /** Return 'true' iff the current bound proves the best solution optimal. */
+    /**
+     * Return 'true' iff the search is done: the current bound proves the best
+     * solution optimal, or, for the 'Knapsack' objective, the best solution
+     * reaches the knapsack goal (see 'Instance::knapsack_goal'), or the
+     * current bound proves that no solution reaches the knapsack cutoff (see
+     * 'Instance::knapsack_cutoff').
+     */
     bool is_proven_optimal() const
     {
         // A proven-infeasible instance is done being searched regardless of
@@ -49,6 +55,9 @@ struct Output: packingsolver::Output<Instance, Solution>
             return true;
         switch (solution_pool.best().instance().objective()) {
         case Objective::Knapsack:
+            // The bound proves that no solution reaches the knapsack cutoff.
+            if (knapsack_bound < solution_pool.best().instance().knapsack_cutoff())
+                return true;
             return solution_pool.best().feasible()
                 && (equal_profit(knapsack_bound, solution_pool.best().profit())
                         || solution_pool.best().profit()
@@ -206,6 +215,9 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
     /** Use column generation algorithm. */
     bool use_column_generation = false;
 
+    /** Use Benders decomposition algorithm. */
+    bool use_benders_decomposition = false;
+
     /** Guides used in the tree search algorithm. */
     std::vector<GuideId> tree_search_guides;
 
@@ -228,10 +240,10 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
 
     /**
      * Maximum number of states of the hypergraph of an instance for which
-     * the 'tree_search_hypergraph' algorithm is used, automatically in
-     * 'Exact' mode for the 'Knapsack' and 'Feasibility' objectives with a
-     * single bin, and for the 'PricingType::Dual' calls of the pricing of
-     * the column generation.
+     * the 'tree_search_hypergraph' algorithm is used, automatically for the
+     * 'Knapsack' objective with a single bin, in 'Exact' mode for the
+     * 'Feasibility' objective with a single bin, and for the
+     * 'PricingType::Dual' calls of the pricing of the column generation.
      */
     Counter tree_search_hypergraph_maximum_number_of_states = 1 << 22;
 
@@ -308,6 +320,17 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
      * maximum_array_size').
      */
     Counter not_anytime_tree_search_hypergraph_infinite_copies_maximum_array_size = 1500000;
+
+    /**
+     * Maximum number of elementary operations of the 'tree_search_hypergraph'
+     * algorithm (see
+     * 'TreeSearchHypergraphParameters::maximum_number_of_operations'), per
+     * item of the instance (if negative: no maximum).
+     *
+     * As for the queue sizes of the other tree search algorithms, the work
+     * is proportional to the number of items.
+     */
+    Counter not_anytime_tree_search_hypergraph_number_of_operations_per_item = 10000;
 
     /**
      * Size of the queue in the bin packing subproblem of the dichotomic search
