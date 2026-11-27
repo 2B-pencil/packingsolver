@@ -20,6 +20,7 @@
 #include "knapsacksolver/instance_builder.hpp"
 #include "knapsacksolver/algorithms/dynamic_programming_primal_dual.hpp"
 #include <numeric>
+#include <random>
 
 namespace packingsolver
 {
@@ -140,6 +141,8 @@ DichotomicSearchOutput<Instance, Solution, Output> dichotomic_search(
 
     output.waste_percentage_upper_bound = parameters.initial_waste_percentage_upper_bound;
     std::map<std::vector<BinTypeId>, bool> memory;
+    // Used by the knapsack solver to order items with equal efficiency.
+    std::mt19937_64 generator(0);
     while (output.waste_percentage_upper_bound - output.waste_percentage_lower_bound > 0.00001) {
         //std::cout << "Update waste percentage..." << std::endl;
         if (output.waste_percentage_upper_bound == std::numeric_limits<double>::infinity()) {
@@ -197,6 +200,7 @@ DichotomicSearchOutput<Instance, Solution, Output> dichotomic_search(
         kp_parameters.maximum_number_of_states = parameters.knapsack_maximum_number_of_states;
         auto kp_output = knapsacksolver::dynamic_programming_primal_dual(
                 kp_instance,
+                generator,
                 kp_parameters);
 
         // Build PackingSolver Bin Packing instance.

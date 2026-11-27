@@ -8,6 +8,8 @@
 #include "subsetsumsolver/instance_builder.hpp"
 #include "subsetsumsolver/algorithms/dynamic_programming_bellman.hpp"
 
+#include <random>
+
 using namespace packingsolver;
 using namespace packingsolver::onedimensional;
 
@@ -167,8 +169,11 @@ void dynamic_programming_impl(
     // since it costs nothing when the list stays small.
     kp_parameters.pairing = true;
     kp_parameters.maximum_number_of_states = parameters.knapsack_maximum_number_of_states;
+    // Used by the knapsack solver to order items with equal efficiency.
+    std::mt19937_64 generator(0);
     auto kp_output = knapsacksolver::dynamic_programming_primal_dual(
             kp_instance,
+            generator,
             kp_parameters);
     std::vector<bool> kp_selected(kp2ps.size(), false);
     for (knapsacksolver::ItemId kp_item_id = 0;
