@@ -4,6 +4,7 @@
 #include "box/instance_flipper.hpp"
 
 #include "algorithms/staircase.hpp"
+#include "algorithms/item_copies_hash.hpp"
 
 #include "optimizationtools/utils/utils.hpp"
 
@@ -135,6 +136,12 @@ public:
         /** For each item type, number of copies in the node. */
         std::vector<ItemPos> item_number_of_copies;
 
+        /**
+         * Hash of 'item_number_of_copies', maintained incrementally (see
+         * 'ItemCopiesHashKeys').
+         */
+        std::size_t item_number_of_copies_hash = 0;
+
         /** Number of bins in the node. */
         BinPos number_of_bins = 0;
 
@@ -175,7 +182,7 @@ public:
          * 'BinPackingWithLeftovers' objective (see 'LeftoverMode'). It can
          * only decrease when items are added to the last bin.
          */
-        Volume leftover_value = 0;
+        double leftover_value = 0;
 
         /**
          * Staircase of the items of the last bin, in the frame of the
@@ -189,8 +196,14 @@ public:
          */
         Volume last_bin_staircase_leftover_value = 0;
 
-        /** Sum of the leftover values of the bins but the last one. */
-        Volume previous_bins_leftover_value = 0;
+        /**
+         * Sum of the leftover values of the bins but the last one.
+         *
+         * Two nodes with the same number of bins have the same bin types, so
+         * comparing these sums is the same as comparing the leftover values
+         * of all the bins of the instance.
+         */
+        double previous_bins_leftover_value = 0;
 
         /** Sum of the staircase leftover values of the bins but the last one. */
         Volume previous_bins_staircase_leftover_value = 0;
@@ -251,7 +264,7 @@ public:
             const std::shared_ptr<Node>& parent,
             const Insertion& insertion) const
     {
-        return std::shared_ptr<Node>(new Node(child_tmp(parent, insertion)));
+        return std::make_shared<Node>(child_tmp(parent, insertion));
     }
 
     const std::shared_ptr<Node> root() const;
@@ -294,7 +307,6 @@ public:
 
     struct NodeHasher
     {
-        std::hash<ItemPos> hasher;
         const BranchingScheme& branching_scheme;
 
         NodeHasher(const BranchingScheme& branching_scheme): branching_scheme(branching_scheme) { }
@@ -311,10 +323,7 @@ public:
         {
             if (branching_scheme.instance().unbounded_knapsack())
                 return 0;
-            size_t hash = 0;
-            for (ItemPos s: node->item_number_of_copies)
-                optimizationtools::hash_combine(hash, hasher(s));
-            return hash;
+            return node->item_number_of_copies_hash;
         }
     };
 
@@ -424,6 +433,9 @@ private:
 
     /** Parameters. */
     Parameters parameters_;
+
+    /** Keys of the hashes of the numbers of copies of the item types. */
+    ItemCopiesHashKeys item_copies_hash_keys_;
 
     /**
      * Bin type of the bin at each position, in the order in which bins are

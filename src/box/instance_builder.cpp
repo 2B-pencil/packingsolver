@@ -471,6 +471,27 @@ void InstanceBuilder::set_item_type_weight(
     instance_.item_types_[item_type_id].weight = weight;
 }
 
+void InstanceBuilder::set_item_type_maximum_weight_above(
+        ItemTypeId item_type_id,
+        Weight maximum_weight_above)
+{
+    if (item_type_id < 0 || item_type_id >= instance_.item_types_.size()) {
+        throw std::invalid_argument(
+                FUNC_SIGNATURE + ": "
+                "invalid 'item_type_id'; "
+                "item_type_id: " + std::to_string(item_type_id) + "; "
+                "instance_.item_types_.size(): " + std::to_string(instance_.item_types_.size()) + ".");
+    }
+    if (maximum_weight_above < 0) {
+        throw std::invalid_argument(
+                FUNC_SIGNATURE + ": "
+                "'maximum_weight_above' must be non-negative; "
+                "maximum_weight_above: " + std::to_string(maximum_weight_above) + ".");
+    }
+
+    instance_.item_types_[item_type_id].maximum_weight_above = maximum_weight_above;
+}
+
 ItemTypeId InstanceBuilder::add_item_type_from_original_instance(
         ItemTypeId original_item_type_id)
 {
@@ -490,6 +511,9 @@ ItemTypeId InstanceBuilder::add_item_type_from_original_instance(
     set_item_type_weight(
             item_type_id,
             item_type.weight);
+    set_item_type_maximum_weight_above(
+            item_type_id,
+            item_type.maximum_weight_above);
     // Copy the consumption of this item type for the resources of
     // already-added bin types. Assumes the relevant bin types have already
     // been added via 'add_bin_type_from_original_instance'.
@@ -688,6 +712,8 @@ void InstanceBuilder::read_parameters(
         } else if (name == "leftover_mode") {
             LeftoverMode leftover_mode = read_enum<LeftoverMode>(value, name);
             set_leftover_mode(leftover_mode);
+        } else if (name == "leftover_value_type") {
+            set_leftover_value_type(read_enum<LeftoverValueType>(value, name));
         } else if (name == "leftover_all_bins") {
             set_leftover_all_bins(value == "1" || value == "true");
         } else if (name == "static_stability") {
@@ -795,6 +821,7 @@ void InstanceBuilder::read_item_types(
         Length z = -1;
         Profit profit = -1;
         Weight weight = -1;
+        Weight maximum_weight_above = std::numeric_limits<Weight>::infinity();
         ItemPos copies = 1;
         ItemPos copies_min = -1;
         std::vector<Rotation> rotations;
@@ -810,6 +837,8 @@ void InstanceBuilder::read_item_types(
                 profit = (Profit)std::stod(line[i]);
             } else if (labels[i] == "WEIGHT") {
                 weight = (Weight)std::stod(line[i]);
+            } else if (labels[i] == "MAXIMUM_WEIGHT_ABOVE") {
+                maximum_weight_above = (Weight)std::stod(line[i]);
             } else if (labels[i] == "COPIES") {
                 copies = (ItemPos)std::stol(line[i]);
             } else if (labels[i] == "COPIES_MIN") {
@@ -860,6 +889,9 @@ void InstanceBuilder::read_item_types(
         set_item_type_weight(
                 item_type_id,
                 weight);
+        set_item_type_maximum_weight_above(
+                item_type_id,
+                maximum_weight_above);
     }
 }
 
@@ -909,6 +941,11 @@ void InstanceBuilder::read(
                 leftover_mode_string,
                 "leftover_mode");
         set_leftover_mode(leftover_mode);
+    }
+    if (j.contains("leftover_value_type")) {
+        set_leftover_value_type(read_enum<LeftoverValueType>(
+                    j["leftover_value_type"].get<std::string>(),
+                    "leftover_value_type"));
     }
     if (j.contains("leftover_all_bins"))
         set_leftover_all_bins(j["leftover_all_bins"]);
@@ -986,6 +1023,8 @@ void InstanceBuilder::read(
             set_item_type_copies_min(item_type_id, json_item_type["copies_min"]);
         if (json_item_type.contains("weight"))
             set_item_type_weight(item_type_id, json_item_type["weight"]);
+        if (json_item_type.contains("maximum_weight_above") && !json_item_type["maximum_weight_above"].is_null())
+            set_item_type_maximum_weight_above(item_type_id, json_item_type["maximum_weight_above"]);
         if (json_item_type.contains("rotations")) {
             for (const auto& json_rotation: json_item_type["rotations"]) {
                 std::string rotation_string = json_rotation;
@@ -1124,6 +1163,9 @@ Instance InstanceBuilder::build()
                 / instance_.item_type(item_type_id).volume()) {
             instance_.largest_efficiency_item_type_id_ = item_type_id;
         }
+        // Update has_maximum_weight_above_.
+        if (item_type.maximum_weight_above != std::numeric_limits<Weight>::infinity())
+            instance_.has_maximum_weight_above_ = true;
         // Update all_item_types_infinite_copies_.
         ItemPos c = (bin_types_volume_max - 1) / item_type.volume() + 1;
         if (item_type.copies < c)
@@ -1262,6 +1304,25 @@ Instance InstanceBuilder::build()
     instance_.blocks_cache_ = std::make_shared<BlocksCache>();
     if (original_instance_ != nullptr)
         copy_cache_from_original_instance();
+
+    // Compute the factor which converts a leftover value into a space.
+    instance_.leftover_value_factor_ = 0;
+    for (const BinType& bin_type: instance_.bin_types_) {
+        double space = (double)bin_type.volume();
+        double value = box::leftover_value(
+                instance_.parameters_.leftover_value_type,
+                instance_.parameters_.leftover_mode,
+                bin_type.box,
+                0,
+                0,
+                0);
+        if (value <= 0)
+            continue;
+        if (instance_.leftover_value_factor_ == 0
+                || space / value < instance_.leftover_value_factor_) {
+            instance_.leftover_value_factor_ = space / value;
+        }
+    }
 
     return std::move(instance_);
 }

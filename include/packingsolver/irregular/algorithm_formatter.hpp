@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include "packingsolver/irregular/optimize.hpp"
 
 #include <mutex>
@@ -40,6 +42,18 @@ public:
 
     /** Update the solution. */
     void update_solution(
+            const Solution& solution,
+            const std::string& s);
+
+    /**
+     * Update the solution with a solution from the leftover post-process.
+     *
+     * The solution is added as with 'update_solution' if it is better for
+     * the objective. If it is equivalent to the best solution for the
+     * objective but its leftovers are better (see
+     * 'Solution::leftovers_better'), it replaces the best solution.
+     */
+    void update_solution_leftovers(
             const Solution& solution,
             const std::string& s);
 
@@ -85,7 +99,7 @@ public:
     void end();
 
     /** Get end boolean. */
-    bool& end_boolean() { return end_; };
+    std::atomic<bool>& end_boolean() { return end_; };
 
 private:
 
@@ -102,7 +116,12 @@ private:
     std::unique_ptr<optimizationtools::ComposeStream> os_;
 
     /** End boolean. */
-    bool end_ = false;
+    /**
+     * Set to 'true' when the algorithms need to end. It may be read by other
+     * threads than the one setting it (see 'optimizationtools::Timer::
+     * add_end_boolean').
+     */
+    std::atomic<bool> end_{false};
 
     /** Mutex. */
     std::mutex mutex_;

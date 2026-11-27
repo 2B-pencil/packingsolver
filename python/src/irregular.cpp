@@ -276,7 +276,15 @@ void bind_irregular(nb::module_& m)
         .value("Left", LeftoverMode::Left)
         .value("Right", LeftoverMode::Right)
         .value("Bottom", LeftoverMode::Bottom)
-        .value("Top", LeftoverMode::Top);
+        .value("Top", LeftoverMode::Top)
+        .value("BottomLeftCut", LeftoverMode::BottomLeftCut)
+        .value("BottomRightCut", LeftoverMode::BottomRightCut)
+        .value("TopLeftCut", LeftoverMode::TopLeftCut)
+        .value("TopRightCut", LeftoverMode::TopRightCut)
+        .value("BottomLeftStaircase", LeftoverMode::BottomLeftStaircase)
+        .value("BottomRightStaircase", LeftoverMode::BottomRightStaircase)
+        .value("TopLeftStaircase", LeftoverMode::TopLeftStaircase)
+        .value("TopRightStaircase", LeftoverMode::TopRightStaircase);
 
     /*
      * Instance
@@ -286,6 +294,7 @@ void bind_irregular(nb::module_& m)
         .def_ro("quality_rules", &irregular::Parameters::quality_rules)
         .def_ro("item_item_minimum_spacing", &irregular::Parameters::item_item_minimum_spacing)
         .def_ro("leftover_mode", &irregular::Parameters::leftover_mode)
+        .def_ro("leftover_value_type", &irregular::Parameters::leftover_value_type)
         .def_ro("leftover_all_bins", &irregular::Parameters::leftover_all_bins)
         .def_ro("scale_value", &irregular::Parameters::scale_value)
         .def_ro("open_dimension_xy_aspect_ratio", &irregular::Parameters::open_dimension_xy_aspect_ratio);
@@ -450,6 +459,7 @@ void bind_irregular(nb::module_& m)
         .def("set_open_dimension_xy_aspect_ratio", &InstanceBuilder::set_open_dimension_xy_aspect_ratio,
                 nb::arg("open_dimension_xy_aspect_ratio"))
         .def("set_leftover_mode", &InstanceBuilder::set_leftover_mode, nb::arg("leftover_mode"))
+        .def("set_leftover_value_type", &InstanceBuilder::set_leftover_value_type, nb::arg("leftover_value_type"))
         .def("set_leftover_all_bins", &InstanceBuilder::set_leftover_all_bins, nb::arg("leftover_all_bins"))
         // Bin types.
         .def("add_bin_type",
@@ -675,6 +685,7 @@ void bind_irregular(nb::module_& m)
         .def_rw("use_global_nonlinear_programming", &OptimizeParameters::use_global_nonlinear_programming)
         .def_rw("use_benders_decomposition", &OptimizeParameters::use_benders_decomposition)
         .def_rw("benders_decomposition_use_tree_search_relative_positions", &OptimizeParameters::benders_decomposition_use_tree_search_relative_positions)
+        .def_rw("tree_search_maximal_spaces_use_sequential_feasibility", &OptimizeParameters::tree_search_maximal_spaces_use_sequential_feasibility)
         .def_rw("benders_decomposition_bottom_up_maximum_number_of_subproblem_solves", &OptimizeParameters::benders_decomposition_bottom_up_maximum_number_of_subproblem_solves)
         .def_rw("benders_decomposition_bottom_up_maximum_number_of_cuts", &OptimizeParameters::benders_decomposition_bottom_up_maximum_number_of_cuts)
         .def_rw("benders_decomposition_use_lifting", &OptimizeParameters::benders_decomposition_use_lifting)
@@ -707,8 +718,10 @@ void bind_irregular(nb::module_& m)
         .def_rw("not_anytime_local_search_maximum_number_of_moves_factor", &OptimizeParameters::not_anytime_local_search_maximum_number_of_moves_factor)
         .def_rw("anytime_sequential_single_knapsack_subproblem_tree_search_initial_queue_size", &OptimizeParameters::anytime_sequential_single_knapsack_subproblem_tree_search_initial_queue_size)
         .def_rw("anytime_sequential_single_knapsack_subproblem_tree_search_periodic_packing_initial_queue_size", &OptimizeParameters::anytime_sequential_single_knapsack_subproblem_tree_search_periodic_packing_initial_queue_size)
+        .def_rw("anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_initial_queue_size", &OptimizeParameters::anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_initial_queue_size)
         .def_rw("anytime_sequential_single_knapsack_subproblem_local_search_initial_maximum_number_of_moves_factor", &OptimizeParameters::anytime_sequential_single_knapsack_subproblem_local_search_initial_maximum_number_of_moves_factor)
         .def_rw("not_anytime_sequential_single_knapsack_subproblem_tree_search_periodic_packing_queue_size", &OptimizeParameters::not_anytime_sequential_single_knapsack_subproblem_tree_search_periodic_packing_queue_size)
+        .def_rw("not_anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_queue_size", &OptimizeParameters::not_anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_queue_size)
         .def_rw("not_anytime_sequential_single_knapsack_subproblem_local_search_maximum_number_of_moves_factor", &OptimizeParameters::not_anytime_sequential_single_knapsack_subproblem_local_search_maximum_number_of_moves_factor)
         .def_rw("not_anytime_dichotomic_search_subproblem_tree_search_queue_size", &OptimizeParameters::not_anytime_dichotomic_search_subproblem_tree_search_queue_size)
         .def_rw("reduction_parameters", &OptimizeParameters::reduction_parameters);

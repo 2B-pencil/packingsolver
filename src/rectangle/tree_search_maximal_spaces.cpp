@@ -62,6 +62,7 @@ BranchingSchemeMaximalSpaces::BranchingSchemeMaximalSpaces(
     blocks_(blocks),
     parameters_(parameters)
 {
+    item_copies_hash_keys_ = ItemCopiesHashKeys(instance_.number_of_item_types());
     max_reachable_x_ = max_reachable_lengths.x;
     max_reachable_y_ = max_reachable_lengths.y;
     BinTypeId bin_type_id = instance_.bin_type_id(0);
@@ -494,8 +495,12 @@ void BranchingSchemeMaximalSpaces::apply_insertion(
         }
     }
 
-    for (const auto& item_copy: block.item_copies)
+    for (const auto& item_copy: block.item_copies) {
         node.item_number_of_copies[item_copy.first] += item_copy.second;
+        node.item_number_of_copies_hash += item_copies_hash_keys_.increment(
+                item_copy.first,
+                item_copy.second);
+    }
     node.item_area += block.item_area;
     node.block_area += block.rect.area();
     node.weight += block.weight;
@@ -813,8 +818,9 @@ const packingsolver::rectangle::TreeSearchMaximalSpacesOutput packingsolver::rec
     algorithm_formatter.print_header();
 
     MaxReachableLengths max_reachable_lengths = compute_max_reachable_lengths(instance);
-    const std::vector<std::vector<Block>>* blocks
-        = instance.get_blocks(algorithm_formatter.end_boolean());
+    optimizationtools::Timer blocks_timer = parameters.timer;
+    blocks_timer.add_end_boolean(&algorithm_formatter.end_boolean());
+    const std::vector<std::vector<Block>>* blocks = instance.get_blocks(blocks_timer);
     if (blocks == nullptr) {
         algorithm_formatter.end();
         return output;

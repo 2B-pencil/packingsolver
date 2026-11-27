@@ -26,21 +26,22 @@ Instance build_instance_with_blocks()
     instance_builder.set_item_type_copies(instance_builder.add_item_type(2, 9, 4), 3);
     instance_builder.set_item_type_copies(instance_builder.add_item_type(8, 3, 2), 2);
     Instance instance = instance_builder.build();
-    bool end = false;
-    instance.get_blocks(end);
+    instance.get_blocks(optimizationtools::Timer());
     return instance;
 }
 
 /**
  * Blocks of 'instance' if they have already been computed (or copied from
- * an original instance), 'nullptr' otherwise: with 'end' already true,
- * 'Instance::get_blocks' doesn't compute them.
+ * an original instance), 'nullptr' otherwise: with a timer which already
+ * needs to end, 'Instance::get_blocks' doesn't compute them.
  */
 const std::vector<std::vector<Block>>* computed_blocks(
         const Instance& instance)
 {
     bool end = true;
-    return instance.get_blocks(end);
+    optimizationtools::Timer timer;
+    timer.add_end_boolean(&end);
+    return instance.get_blocks(timer);
 }
 
 using BlockKey = std::pair<std::vector<packingsolver::Length>, std::vector<std::pair<packingsolver::ItemTypeId, packingsolver::ItemPos>>>;
@@ -283,4 +284,26 @@ TEST(BoxTreeSearchMaximalSpaces, CopyDependentResourceConsumption)
     EXPECT_EQ(node->resource_consumption[resource_id], 1.0);
     EXPECT_NE(std::find(node->valid_block_ids.begin(), node->valid_block_ids.end(), block_id),
             node->valid_block_ids.end());
+}
+
+#include "../node_hash_test.hpp"
+
+TEST(BoxBranchingSchemeMaximalSpaces, NodeHashFollowsItemNumberOfCopies)
+{
+    // Five item types with two or three copies each: the same blocks can be
+    // packed in several orders, so different paths reach the same numbers
+    // of copies.
+    Instance instance = build_instance_with_blocks();
+    std::vector<std::vector<Block>> blocks = compute_blocks(instance);
+    MaxReachableLengths max_reachable_lengths = compute_max_reachable_lengths(instance);
+    BranchingSchemeMaximalSpaces branching_scheme(instance, blocks, max_reachable_lengths, {});
+    packingsolver::check_item_copies_hashes(
+            branching_scheme.root(),
+            branching_scheme.node_hasher(),
+            [&branching_scheme](const std::shared_ptr<BranchingSchemeMaximalSpaces::Node>& node)
+            {
+                return packingsolver::next_children(branching_scheme, node);
+            },
+            2,
+            100);
 }

@@ -70,6 +70,9 @@ public:
     /** Set the leftover mode (see 'LeftoverMode'). */
     void set_leftover_mode(LeftoverMode leftover_mode) { instance_.parameters_.leftover_mode = leftover_mode; }
 
+    /** Set how the value of the leftover of a bin is computed. */
+    void set_leftover_value_type(LeftoverValueType leftover_value_type) { instance_.parameters_.leftover_value_type = leftover_value_type; }
+
     /** Set whether the leftover values of all the bins are compared. */
     void set_leftover_all_bins(bool leftover_all_bins) { instance_.parameters_.leftover_all_bins = leftover_all_bins; }
 
@@ -234,6 +237,11 @@ public:
     void set_item_type_weight(
             ItemTypeId item_type_id,
             Weight weight);
+
+    /** Set the maximum weight above the items of an item type. */
+    void set_item_type_maximum_weight_above(
+            ItemTypeId item_type_id,
+            Weight maximum_weight_above);
 
     /** Add an item type from an item type of the original instance. */
     ItemTypeId add_item_type_from_original_instance(

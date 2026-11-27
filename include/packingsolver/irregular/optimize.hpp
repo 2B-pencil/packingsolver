@@ -119,6 +119,9 @@ struct Output: packingsolver::Output<Instance, Solution>
         case Objective::VariableSizedBinPacking:
             return solution_pool.best().feasible()
                 && equal_cost(variable_sized_bin_packing_bound, solution_pool.best().cost());
+        case Objective::VariableSizedBinPackingWithLeftovers:
+            // There is no bound on the value of the leftovers.
+            return false;
         case Objective::OpenDimensionX:
             return solution_pool.best().feasible()
                 && equal(open_dimension_x_bound, solution_pool.best().x_max());
@@ -160,7 +163,7 @@ struct Output: packingsolver::Output<Instance, Solution>
             if (output.bin_packing_bound > bin_packing_bound)
                 bin_packing_bound = output.bin_packing_bound;
             break;
-        case Objective::VariableSizedBinPacking:
+        case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers:
             if (output.variable_sized_bin_packing_bound > variable_sized_bin_packing_bound)
                 variable_sized_bin_packing_bound = output.variable_sized_bin_packing_bound;
             break;
@@ -208,7 +211,7 @@ struct Output: packingsolver::Output<Instance, Solution>
         case Objective::BinPacking:
             write_bound(os, width, solution_pool.best().number_of_bins(), bin_packing_bound);
             break;
-        case Objective::VariableSizedBinPacking:
+        case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers:
             write_bound(os, width, solution_pool.best().cost(), variable_sized_bin_packing_bound);
             break;
         case Objective::OpenDimensionX:
@@ -316,6 +319,13 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
     bool benders_decomposition_use_tree_search_relative_positions = false;
 
     /**
+     * Solve the open dimension X, open dimension Y and bin packing with
+     * leftovers objectives with the tree search maximal spaces algorithm
+     * through the sequential feasibility algorithm, instead of directly.
+     */
+    bool tree_search_maximal_spaces_use_sequential_feasibility = true;
+
+    /**
      * Use the tree search on relative positions (only for the 'Feasibility'
      * objective with a single bin, and for the open dimension objectives;
      * only selected automatically in 'Exact' mode).
@@ -381,8 +391,9 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
     std::vector<GuideId> tree_search_guides;
 
     /**
-     * Re-optimize the bins of the best solution at the end, for the
-     * BinPackingWithLeftovers objective in a not-anytime mode.
+     * Re-optimize the bins of the best solution at the end, to improve their
+     * leftovers, in a not-anytime mode, for the objectives of
+     * 'leftover_post_process_objective'.
      */
     bool post_process = true;
 
@@ -487,6 +498,13 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
     NodeId anytime_sequential_single_knapsack_subproblem_tree_search_periodic_packing_initial_queue_size = 4;
 
     /**
+     * Initial size of the queue of the tree search maximal spaces in the
+     * single knapsack subproblem of the sequential single knapsack algorithm
+     * (see 'anytime_sequential_single_knapsack_subproblem_tree_search_initial_queue_size').
+     */
+    NodeId anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_initial_queue_size = 1;
+
+    /**
      * Initial factor of the maximum number of moves of the local search with
      * the direct trigonometry engine (see
      * 'not_anytime_local_search_maximum_number_of_moves_factor') in the
@@ -522,6 +540,12 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
      * knapsack subproblem of the sequential single knapsack algorithm.
      */
     NodeId not_anytime_sequential_single_knapsack_subproblem_tree_search_periodic_packing_queue_size = 64;
+
+    /**
+     * Size of the queue of the tree search maximal spaces in the single
+     * knapsack subproblem of the sequential single knapsack algorithm.
+     */
+    NodeId not_anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_queue_size = 4;
 
     /**
      * Factor of the maximum number of moves of the local search with the

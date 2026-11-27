@@ -66,7 +66,15 @@ test("results: tiles", () => {
         output: output({YMax: 60, DensityX: 0.8, DensityY: 0.5, FullWastePercentage: 0.9}),
         objective: "open-dimension-y", totalItems: 3});
     assert.strictEqual(tiles.find((tile) => tile.label === "Density").value, "50%");
-    // Irregular, bin packing with leftovers: items over bins minus leftover.
+    // Irregular, bin packing with leftovers: items over bins minus the area
+    // of the leftover (the leftover value isn't an area).
+    tiles = results.summaryTiles({
+        output: output({ItemArea: 600, BinArea: 2000, LeftoverArea: 1200, LeftoverValue: 5000,
+            DensityX: 0.8, FullWastePercentage: 0.7}),
+        objective: "bin-packing-with-leftovers", totalItems: 3});
+    assert.strictEqual(tiles.find((tile) => tile.label === "Density").value, "75%");
+    // A solution stored before 'LeftoverArea' was added, when the leftover
+    // value was an area.
     tiles = results.summaryTiles({
         output: output({ItemArea: 600, BinArea: 2000, LeftoverValue: 1200, DensityX: 0.8, FullWastePercentage: 0.7}),
         objective: "bin-packing-with-leftovers", totalItems: 3});
@@ -143,4 +151,24 @@ test("results: chart of the progress", () => {
     // chart.
     assert.strictEqual(results.progressFigure([{time: 1, solution: "3 items", bound: ""}], result, COLORS), null);
     assert.strictEqual(results.progressFigure(progress, {...result, objective: "feasibility"}, COLORS), null);
+});
+
+test("results: issue URL", () => {
+    const report = (instance) => results.issueUrl({
+        problemType: "irregular", objective: "open-dimension-x", parameters: {time_limit: 10},
+        summary: "46 items, 1 bins, length 790.6", instance, fileName: "test part.json"});
+    const body = (url) => new URL(url).searchParams.get("body");
+
+    const small = report({objective: "open-dimension-x", item_types: [{copies: 2}]});
+    assert.strictEqual(small.inlined, true);
+    assert.ok(small.url.startsWith(results.ISSUES_URL + "?"));
+    assert.strictEqual(new URL(small.url).searchParams.get("title"),
+        "Solution not satisfying (irregular, open-dimension-x)");
+    assert.ok(body(small.url).includes('{"objective":"open-dimension-x","item_types":[{"copies":2}]}'));
+    assert.ok(body(small.url).includes("**Solution:** 46 items, 1 bins, length 790.6"));
+
+    const large = report({item_types: Array.from({length: 2000}, () => ({copies: 1}))});
+    assert.strictEqual(large.inlined, false);
+    assert.ok(large.url.length <= results.MAXIMUM_ISSUE_URL_LENGTH);
+    assert.ok(body(large.url).includes('"test part.json"'));
 });

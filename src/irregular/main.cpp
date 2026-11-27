@@ -64,6 +64,7 @@ int main(int argc, char *argv[])
             ("item-bin-minimum-spacing", po::value<LengthDbl>(), "Item-bin minimum spacing")
             ("item-item-minimum-spacing", po::value<LengthDbl>(), "Item-item minimum spacing")
             ("leftover-mode", po::value<LeftoverMode>(), "set leftover mode")
+            ("leftover-value-type,", po::value<LeftoverValueType>(), "Leftover value type (bin-packing-with-leftovers): area, depth")
             ("leftover-all-bins", po::value<bool>(), "also compare the leftover values of all the bins")
             ("bin-unweighted", "")
             ("unweighted", "")
@@ -97,6 +98,7 @@ int main(int argc, char *argv[])
             ("use-column-generation,", po::value<bool>(), "enable column-generation")
             ("use-benders-decomposition,", po::value<bool>(), "enable Benders decomposition algorithm")
             ("benders-decomposition-use-tree-search-relative-positions,", po::value<bool>(), "use the tree search on relative positions in the subproblems of the Benders decomposition algorithm")
+            ("tree-search-maximal-spaces-use-sequential-feasibility,", po::value<bool>(), "solve the open dimension and bin packing with leftovers objectives with the tree search maximal spaces algorithm through the sequential feasibility algorithm")
             ("benders-decomposition-bottom-up-maximum-number-of-subproblem-solves,", po::value<Counter>(), "maximum number of subproblem solves of the bottom-up enumeration of the minimal infeasible subsets of a bin in the Benders decomposition algorithm (0 disables it)")
             ("benders-decomposition-bottom-up-maximum-number-of-cuts,", po::value<Counter>(), "maximum number of cuts of the bottom-up enumeration of the minimal infeasible subsets of a bin in the Benders decomposition algorithm")
             ("benders-decomposition-use-lifting,", po::value<bool>(), "lift the no-good cuts of the Benders decomposition algorithm")
@@ -123,8 +125,10 @@ int main(int argc, char *argv[])
             ("not-anytime-local-search-maximum-number-of-moves-factor,", po::value<Counter>(), "")
             ("anytime-sequential-single-knapsack-subproblem-tree-search-initial-queue-size,", po::value<NodeId>(), "")
             ("anytime-sequential-single-knapsack-subproblem-tree-search-periodic-packing-initial-queue-size,", po::value<NodeId>(), "")
+            ("anytime-sequential-single-knapsack-subproblem-tree-search-maximal-spaces-initial-queue-size,", po::value<NodeId>(), "")
             ("anytime-sequential-single-knapsack-subproblem-local-search-initial-maximum-number-of-moves-factor,", po::value<Counter>(), "")
             ("not-anytime-sequential-single-knapsack-subproblem-tree-search-periodic-packing-queue-size,", po::value<NodeId>(), "")
+            ("not-anytime-sequential-single-knapsack-subproblem-tree-search-maximal-spaces-queue-size,", po::value<NodeId>(), "")
             ("not-anytime-sequential-single-knapsack-subproblem-local-search-maximum-number-of-moves-factor,", po::value<Counter>(), "")
             ("not-anytime-dichotomic-search-subproblem-tree-search-queue-size,", po::value<Counter>(), "")
 
@@ -157,6 +161,8 @@ int main(int argc, char *argv[])
             instance_builder.set_item_item_minimum_spacing(vm["item-item-minimum-spacing"].as<LengthDbl>());
         if (vm.count("leftover-mode"))
             instance_builder.set_leftover_mode(vm["leftover-mode"].as<LeftoverMode>());
+        if (vm.count("leftover-value-type"))
+            instance_builder.set_leftover_value_type(vm["leftover-value-type"].as<LeftoverValueType>());
         if (vm.count("leftover-all-bins"))
             instance_builder.set_leftover_all_bins(vm["leftover-all-bins"].as<bool>());
         if (vm.count("unweighted"))
@@ -212,6 +218,8 @@ int main(int argc, char *argv[])
             parameters.use_benders_decomposition = vm["use-benders-decomposition"].as<bool>();
         if (vm.count("benders-decomposition-use-tree-search-relative-positions"))
             parameters.benders_decomposition_use_tree_search_relative_positions = vm["benders-decomposition-use-tree-search-relative-positions"].as<bool>();
+        if (vm.count("tree-search-maximal-spaces-use-sequential-feasibility"))
+            parameters.tree_search_maximal_spaces_use_sequential_feasibility = vm["tree-search-maximal-spaces-use-sequential-feasibility"].as<bool>();
         if (vm.count("benders-decomposition-bottom-up-maximum-number-of-subproblem-solves"))
             parameters.benders_decomposition_bottom_up_maximum_number_of_subproblem_solves = vm["benders-decomposition-bottom-up-maximum-number-of-subproblem-solves"].as<Counter>();
         if (vm.count("benders-decomposition-bottom-up-maximum-number-of-cuts"))
@@ -267,10 +275,14 @@ int main(int argc, char *argv[])
             parameters.anytime_sequential_single_knapsack_subproblem_tree_search_initial_queue_size = vm["anytime-sequential-single-knapsack-subproblem-tree-search-initial-queue-size"].as<NodeId>();
         if (vm.count("anytime-sequential-single-knapsack-subproblem-tree-search-periodic-packing-initial-queue-size"))
             parameters.anytime_sequential_single_knapsack_subproblem_tree_search_periodic_packing_initial_queue_size = vm["anytime-sequential-single-knapsack-subproblem-tree-search-periodic-packing-initial-queue-size"].as<NodeId>();
+        if (vm.count("anytime-sequential-single-knapsack-subproblem-tree-search-maximal-spaces-initial-queue-size"))
+            parameters.anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_initial_queue_size = vm["anytime-sequential-single-knapsack-subproblem-tree-search-maximal-spaces-initial-queue-size"].as<NodeId>();
         if (vm.count("anytime-sequential-single-knapsack-subproblem-local-search-initial-maximum-number-of-moves-factor"))
             parameters.anytime_sequential_single_knapsack_subproblem_local_search_initial_maximum_number_of_moves_factor = vm["anytime-sequential-single-knapsack-subproblem-local-search-initial-maximum-number-of-moves-factor"].as<Counter>();
         if (vm.count("not-anytime-sequential-single-knapsack-subproblem-tree-search-periodic-packing-queue-size"))
             parameters.not_anytime_sequential_single_knapsack_subproblem_tree_search_periodic_packing_queue_size = vm["not-anytime-sequential-single-knapsack-subproblem-tree-search-periodic-packing-queue-size"].as<NodeId>();
+        if (vm.count("not-anytime-sequential-single-knapsack-subproblem-tree-search-maximal-spaces-queue-size"))
+            parameters.not_anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_queue_size = vm["not-anytime-sequential-single-knapsack-subproblem-tree-search-maximal-spaces-queue-size"].as<NodeId>();
         if (vm.count("not-anytime-sequential-single-knapsack-subproblem-local-search-maximum-number-of-moves-factor"))
             parameters.not_anytime_sequential_single_knapsack_subproblem_local_search_maximum_number_of_moves_factor = vm["not-anytime-sequential-single-knapsack-subproblem-local-search-maximum-number-of-moves-factor"].as<Counter>();
         if (vm.count("not-anytime-dichotomic-search-subproblem-tree-search-queue-size"))

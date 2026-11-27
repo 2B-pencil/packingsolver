@@ -9,6 +9,8 @@
 
 #include "shape/trapezoid.hpp"
 
+#include "algorithms/item_copies_hash.hpp"
+
 #include "optimizationtools/utils/utils.hpp"
 #include "optimizationtools/utils/timer.hpp"
 
@@ -167,6 +169,12 @@ public:
         /** For each item type, number of copies in the node. */
         std::vector<ItemPos> item_number_of_copies;
 
+        /**
+         * Hash of 'item_number_of_copies', maintained incrementally (see
+         * 'ItemCopiesHashKeys').
+         */
+        std::size_t item_number_of_copies_hash = 0;
+
         /** Number of bins in the node. */
         BinPos number_of_bins = 0;
 
@@ -189,7 +197,7 @@ public:
         AreaDbl last_bin_staircase_leftover_value = 0;
 
         /** Sum of the leftover values of the bins but the last one. */
-        AreaDbl previous_bins_leftover_value = 0;
+        double previous_bins_leftover_value = 0;
 
         /** Sum of the staircase leftover values of the bins but the last one. */
         AreaDbl previous_bins_staircase_leftover_value = 0;
@@ -280,7 +288,7 @@ public:
             const std::shared_ptr<Node>& parent,
             const Insertion& insertion) const
     {
-        return std::shared_ptr<Node>(new Node(child_tmp(parent, insertion)));
+        return std::make_shared<Node>(child_tmp(parent, insertion));
     }
 
     const std::shared_ptr<Node> root() const;
@@ -323,7 +331,6 @@ public:
 
     struct NodeHasher
     {
-        std::hash<ItemPos> hasher;
         const BranchingScheme& branching_scheme;
 
         NodeHasher(const BranchingScheme& branching_scheme): branching_scheme(branching_scheme) { }
@@ -342,10 +349,7 @@ public:
         {
             //if (branching_scheme.unbounded_knapsack_)
             //    return 0;
-            size_t hash = 0;
-            for (ItemPos s: node->item_number_of_copies)
-                optimizationtools::hash_combine(hash, hasher(s));
-            return hash;
+            return node->item_number_of_copies_hash;
         }
     };
 
@@ -389,8 +393,8 @@ public:
         // Check leftover values.
         if (instance().objective() == Objective::BinPackingWithLeftovers) {
             if (shape::strictly_greater(
-                        std::sqrt(node_2->leftover_value),
-                        std::sqrt(node_1->leftover_value))) {
+                        leftover_value_length_2d(instance().parameters().leftover_value_type, node_2->leftover_value),
+                        leftover_value_length_2d(instance().parameters().leftover_value_type, node_1->leftover_value))) {
                 return false;
             }
             if (shape::strictly_greater(
@@ -400,8 +404,8 @@ public:
             }
             if (instance().parameters().leftover_all_bins) {
                 if (shape::strictly_greater(
-                            std::sqrt(node_2->previous_bins_leftover_value),
-                            std::sqrt(node_1->previous_bins_leftover_value))) {
+                            leftover_value_length_2d(instance().parameters().leftover_value_type, node_2->previous_bins_leftover_value),
+                            leftover_value_length_2d(instance().parameters().leftover_value_type, node_1->previous_bins_leftover_value))) {
                     return false;
                 }
                 if (shape::strictly_greater(
@@ -500,6 +504,9 @@ private:
 
     /** Parameters. */
     Parameters parameters_;
+
+    /** Keys of the hashes of the numbers of copies of the item types. */
+    ItemCopiesHashKeys item_copies_hash_keys_;
 
     /**
      * Bin type of the bin at each position, in the order in which bins are

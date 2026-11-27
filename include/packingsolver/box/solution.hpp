@@ -49,8 +49,15 @@ struct SolutionBin
      */
     bool stable = true;
 
-    /** Leftover value of the bin (see 'LeftoverMode'). */
-    Volume leftover_value = 0;
+    /**
+     * True iff the items of the bin satisfy the maximum weights above of
+     * their item types (see 'Solution::maximum_weight_above_feasible'). Only
+     * computed when an item type has a maximum weight above; true otherwise.
+     */
+    bool maximum_weight_above_feasible = true;
+
+    /** Leftover value of the bin (see 'leftover_value'). */
+    double leftover_value = 0;
 
     /**
      * Staircase leftover value of the bin: the volume of the bin which is not
@@ -145,8 +152,18 @@ public:
     inline bool stable() const { return stable_; }
 
     /**
-     * Feasibility without the static stability and the feasibility
-     * callback, the constraints which the algorithms don't model.
+     * Maximum weights above: in each bin, there exist contact forces which
+     * balance the items and for which the total force on the top face of
+     * each item is at most the maximum weight above of its item type (see
+     * 'satisfies_maximum_weights_above'). Only computed when an item type has
+     * a maximum weight above; true otherwise.
+     */
+    inline bool maximum_weight_above_feasible() const { return maximum_weight_above_feasible_; }
+
+    /**
+     * Feasibility without the static stability, the maximum weights above and
+     * the feasibility callback, the constraints which the algorithms don't
+     * model.
      *
      * An algorithm which has explored all its solutions proves the
      * infeasibility of the instance only if none of them is feasible
@@ -242,20 +259,47 @@ public:
     /** Get the maximum z of the solution. */
     inline Length z_max() const { return z_max_; }
 
-    /** Get the area of the solution. */
-    inline Profit leftover_value() const { return leftover_value_; }
+    /**
+     * Get the value of the leftover of the last bin (see 'LeftoverMode' and
+     * 'leftover_value').
+     */
+    inline double leftover_value() const { return leftover_value_; }
 
     /** Get the staircase leftover value of the last bin of the solution. */
     inline Volume staircase_leftover_value() const { return staircase_leftover_value_; }
 
-    /** Get the sum of the leftover values of the bins of the solution. */
-    inline Volume total_leftover_value() const { return total_leftover_value_; }
+    /**
+     * Get the sum of the leftover values of all the bins of the instance:
+     * the leftover values of the bins of the solution, and the values of the
+     * bins which are not used.
+     */
+    double total_leftover_value() const;
 
     /**
-     * Get the sum of the staircase leftover values of the bins of the
-     * solution.
+     * Get the net cost of the solution, for the
+     * 'VariableSizedBinPackingWithLeftovers' objective: the cost of its bins
+     * minus the refunds of their leftovers (see 'Instance::leftover_refund').
      */
-    inline Volume total_staircase_leftover_value() const { return total_staircase_leftover_value_; }
+    inline Profit net_cost() const { return net_cost_; }
+
+    /**
+     * Return 'true' iff the leftovers of the solution are better than the
+     * ones of another solution of the same instance: the total leftover value
+     * of all the bins of the instance is greater (see
+     * 'total_leftover_value'), or it is the same and the total staircase
+     * leftover value is greater.
+     *
+     * It doesn't depend on the objective of the instance; it is used by the
+     * leftover post-process.
+     */
+    bool leftovers_better(const Solution& solution) const;
+
+    /**
+     * Get the sum of the staircase leftover values of all the bins of the
+     * instance: the staircase leftover values of the bins of the solution,
+     * and the volumes of the bins which are not used.
+     */
+    inline Volume total_staircase_leftover_value() const { return instance().bin_volume() - staircase_dominated_volume_; }
 
     /** Get the volume of the solution. */
     inline Volume volume() const { return volume_; }
@@ -345,6 +389,9 @@ private:
     /** Static stability. */
     bool stable_ = true;
 
+    /** Maximum weights above. */
+    bool maximum_weight_above_feasible_ = true;
+
     /** Bins. */
     std::vector<SolutionBin> bins_;
 
@@ -360,17 +407,26 @@ private:
     /** Total volume of the solution. */
     Volume volume_ = 0;
 
-    /** Value of the leftover. */
-    Profit leftover_value_ = 0.0;
+    /** Value of the leftover of the last bin. */
+    double leftover_value_ = 0.0;
 
     /** Staircase leftover value of the last bin. */
     Volume staircase_leftover_value_ = 0;
 
-    /** Sum of the leftover values of the bins. */
-    Volume total_leftover_value_ = 0;
+    /**
+     * Sum, over the bins of the solution, of the value of the bin minus its
+     * leftover value.
+     */
+    double leftover_value_loss_ = 0;
 
-    /** Sum of the staircase leftover values of the bins. */
-    Volume total_staircase_leftover_value_ = 0;
+    /** Net cost of the solution. */
+    Profit net_cost_ = 0;
+
+    /**
+     * Sum, over the bins of the solution, of the volume dominated by the
+     * staircase of their items.
+     */
+    Volume staircase_dominated_volume_ = 0;
 
     /** Total volume of the bins of the solution. */
     Volume bin_volume_ = 0;

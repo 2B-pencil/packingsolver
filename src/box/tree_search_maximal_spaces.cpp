@@ -118,6 +118,7 @@ BranchingSchemeMaximalSpaces::BranchingSchemeMaximalSpaces(
     blocks_(blocks),
     parameters_(parameters)
 {
+    item_copies_hash_keys_ = ItemCopiesHashKeys(instance_.number_of_item_types());
     max_reachable_x_ = max_reachable_lengths.x;
     max_reachable_y_ = max_reachable_lengths.y;
     max_reachable_z_ = max_reachable_lengths.z;
@@ -632,8 +633,12 @@ void BranchingSchemeMaximalSpaces::apply_insertion(
             ++resource_id) {
         node.resource_consumption[resource_id] += block_resource_consumption[resource_id];
     }
-    for (const auto& item_copy: block.item_copies)
+    for (const auto& item_copy: block.item_copies) {
         node.item_number_of_copies[item_copy.first] += item_copy.second;
+        node.item_number_of_copies_hash += item_copies_hash_keys_.increment(
+                item_copy.first,
+                item_copy.second);
+    }
     node.item_volume += block.item_volume;
     node.block_volume += block.box.volume();
     node.weight += block.weight;
@@ -980,8 +985,9 @@ const packingsolver::box::TreeSearchMaximalSpacesOutput packingsolver::box::tree
     algorithm_formatter.print_header();
 
     MaxReachableLengths max_reachable_lengths = compute_max_reachable_lengths(instance);
-    const std::vector<std::vector<Block>>* blocks
-        = instance.get_blocks(algorithm_formatter.end_boolean());
+    optimizationtools::Timer blocks_timer = parameters.timer;
+    blocks_timer.add_end_boolean(&algorithm_formatter.end_boolean());
+    const std::vector<std::vector<Block>>* blocks = instance.get_blocks(blocks_timer);
     if (blocks == nullptr) {
         algorithm_formatter.end();
         return output;
@@ -1044,10 +1050,11 @@ const packingsolver::box::TreeSearchMaximalSpacesOutput packingsolver::box::tree
                     = static_cast<const treesearchsolver::IterativeBeamSearchOutput<BranchingSchemeMaximalSpaces>&>(tss_output);
                 Solution solution = branching_schemes[scheme_idx].to_solution(
                         tssibs_output.solution_pool.best());
-                // The search doesn't model the static stability: let the
-                // items of the unstable bins fall, then remove the items
-                // which still can't be balanced. The bounds below are
-                // computed from the solution of the search.
+                // The search doesn't model the static stability and the
+                // maximum weights above: let the items of the bins which
+                // don't satisfy them fall, then remove the items which still
+                // can't be balanced. The bounds below are computed from the
+                // solution of the search.
                 Solution stable_solution = remove_unbalanced_items(
                         drop_items(solution));
                 std::stringstream ss;

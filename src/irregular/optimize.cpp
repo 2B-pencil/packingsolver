@@ -185,7 +185,7 @@ void optimize_onedimensional_bound(
         AlgorithmFormatter& algorithm_formatter)
 {
     onedimensional::InstanceBuilder onedim_instance_builder;
-    onedim_instance_builder.set_objective(instance.objective());
+    onedim_instance_builder.set_objective(onedimensional_subproblem_objective(instance.objective()));
     for (BinTypeId bin_type_id = 0;
             bin_type_id < instance.number_of_bin_types();
             ++bin_type_id) {
@@ -293,7 +293,7 @@ void optimize_onedimensional_bound(
         algorithm_formatter.update_knapsack_bound(
                 onedim_output.knapsack_bound + negative_penalty_sum(instance));
         break;
-    } case Objective::VariableSizedBinPacking: {
+    } case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers: {
         algorithm_formatter.update_variable_sized_bin_packing_bound(
                 onedim_output.variable_sized_bin_packing_bound);
         break;
@@ -355,11 +355,12 @@ void optimize_tree_search(
 
 
 /**
- * Post-processes for BinPackingWithLeftovers in a not-anytime mode.
+ * Leftover post-processes in a not-anytime mode.
  *
- * Last bin post-process: re-optimize just the last bin of 'solution_best'
- * with the tree search with guides {2, 3} (see 'reoptimize_bin'), in case they
- * pack it into less leftover space: the used area of the last bin doesn't
+ * Last bin post-process, for 'BinPackingWithLeftovers' only: re-optimize
+ * just the last bin of 'solution_best' with the tree search with guides
+ * {2, 3} (see 'reoptimize_bin_leftovers'), in case they pack it into less
+ * leftover space: the used area of the last bin doesn't
  * have to span the whole width or the whole height of the bin, whichever
  * algorithm found the solution. It is only applied if the last bin contains
  * fewer items than 'post_process_last_bin_maximum_number_of_items': the tree
@@ -373,18 +374,41 @@ void optimize_tree_search(
  * after the ones of the last bin in the objective, so the algorithms hardly
  * try to keep the free space of the other bins in a single region.
  * Re-optimize each other bin of the best solution, with the algorithms
- * selected as for any instance (see 'reoptimize_non_last_bins'). It is only
- * applied if 'leftover_all_bins' is enabled, since it can only improve the
- * leftover values of the other bins.
+ * selected as for any instance (see 'reoptimize_non_last_bins_leftovers').
+ * It is only applied if 'leftover_all_bins' is enabled, since it can only
+ * improve the leftover values of the other bins.
+ *
+ * For the other objectives of 'leftover_post_process_objective', no bin
+ * plays the role of the last bin: only the other bins post-process is
+ * applied, and it re-optimizes all the bins, whatever 'leftover_all_bins'
+ * (see 'reoptimize_all_bins_leftovers').
+ *
+ * For the objectives other than 'BinPackingWithLeftovers' and
+ * 'VariableSizedBinPackingWithLeftovers', the post-processed solution has
+ * the same value as the best solution: it replaces it if its leftovers are
+ * better (see 'AlgorithmFormatter::update_solution_leftovers').
  */
 bool post_process_applies(
         const Instance& instance,
         const OptimizeParameters& parameters)
 {
-    return instance.objective() == Objective::BinPackingWithLeftovers
+    return leftover_post_process_objective(instance.objective())
         && parameters.optimization_mode != OptimizationMode::Anytime
         && parameters.optimization_mode != OptimizationMode::Exact
         && parameters.post_process;
+}
+
+/** Report a solution of the leftover post-process. */
+void update_post_process_solution(
+        const Instance& instance,
+        const Solution& solution,
+        AlgorithmFormatter& algorithm_formatter)
+{
+    if (instance.objective() == Objective::BinPackingWithLeftovers) {
+        algorithm_formatter.update_solution(solution, "post-process");
+    } else {
+        algorithm_formatter.update_solution_leftovers(solution, "post-process");
+    }
 }
 
 void optimize_last_bin_post_process(
@@ -393,10 +417,14 @@ void optimize_last_bin_post_process(
         const Solution& solution_best,
         AlgorithmFormatter& algorithm_formatter)
 {
-    if (post_process_applies(instance, parameters)
-            && solution_best.number_of_bins() > 0
-            && solution_best.bin(solution_best.number_of_different_bins() - 1).copies == 1
-            && (ItemPos)solution_best.bin(solution_best.number_of_different_bins() - 1).items.size()
+    if (!post_process_applies(instance, parameters)
+            || instance.objective() != Objective::BinPackingWithLeftovers
+            || solution_best.number_of_bins() == 0) {
+        return;
+    }
+    BinPos bin_pos = solution_best.number_of_different_bins() - 1;
+    if (solution_best.bin(bin_pos).copies == 1
+            && (ItemPos)solution_best.bin(bin_pos).items.size()
             < parameters.post_process_last_bin_maximum_number_of_items) {
         // Only the tree search is run: the guides {2, 3} are specific to it.
         OptimizeParameters last_bin_parameters;
@@ -409,11 +437,11 @@ void optimize_last_bin_post_process(
         last_bin_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
         last_bin_parameters.local_search_weighting_scheme = parameters.local_search_weighting_scheme;
         last_bin_parameters.use_tree_search = true;
-        Solution solution = reoptimize_bin(
+        Solution solution = reoptimize_bin_leftovers(
                 solution_best,
-                solution_best.number_of_different_bins() - 1,
+                bin_pos,
                 last_bin_parameters);
-        algorithm_formatter.update_solution(solution, "post-process");
+        update_post_process_solution(instance, solution, algorithm_formatter);
     }
 }
 
@@ -423,16 +451,27 @@ void optimize_other_bins_post_process(
         const Solution& solution_best,
         AlgorithmFormatter& algorithm_formatter)
 {
-    if (!post_process_applies(instance, parameters)
-            || !instance.parameters().leftover_all_bins) {
+    if (!post_process_applies(instance, parameters))
+        return;
+    bool bin_packing_with_leftovers = (instance.objective() == Objective::BinPackingWithLeftovers);
+    if (bin_packing_with_leftovers
+            && !instance.parameters().leftover_all_bins) {
         return;
     }
     OptimizeParameters post_process_parameters = parameters;
-    post_process_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
-    Solution solution = reoptimize_non_last_bins(
-            solution_best,
-            post_process_parameters);
-    algorithm_formatter.update_solution(solution, "post-process");
+    // The solutions of the post-process are reported through the algorithm
+    // formatter.
+    post_process_parameters.new_solution_callback = [](const packingsolver::irregular::Output&) { };
+    // For the objectives which don't value the leftovers, the algorithm
+    // formatter ends as soon as the best solution is proven optimal, which
+    // doesn't mean that its leftovers can't be improved: only the time limit
+    // stops the post-process.
+    if (bin_packing_with_leftovers)
+        post_process_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
+    Solution solution = (bin_packing_with_leftovers)?
+        reoptimize_non_last_bins_leftovers(solution_best, post_process_parameters):
+        reoptimize_all_bins_leftovers(solution_best, post_process_parameters);
+    update_post_process_solution(instance, solution, algorithm_formatter);
 }
 
 void optimize_local_search(
@@ -461,12 +500,18 @@ void optimize_local_search(
     if (parameters.optimization_mode == OptimizationMode::NotAnytimeSequential)
         ls_parameters.separator_parameters.number_of_workers = 1;
     ls_parameters.separator_parameters.weighting_scheme = parameters.local_search_weighting_scheme;
+    // As in Sparrow, the separation of the initial layout gets the same number
+    // of strikes as the other ones: when it fails, a disruption is often more
+    // effective than more strikes.
+    if (engine == LocalSearchEngine::DirectTrigonometry)
+        ls_parameters.initial_separation_maximum_number_of_strikes = -1;
     if (instance.objective() == Objective::Knapsack) {
         // Each sub-problem of the knapsack local search consists in fitting
         // a slightly more profitable set of items: short separations, and
         // therefore more perturbations, work better.
         ls_parameters.separator_parameters.maximum_number_of_iterations_without_improvement = 2;
         ls_parameters.separator_parameters.maximum_number_of_strikes = 1;
+        ls_parameters.separator_parameters.maximum_number_of_strikes_above_reference = 1;
         ls_parameters.initial_separation_maximum_number_of_strikes = 1;
         ls_parameters.black_box_optimization_separator_parameters.maximum_number_of_iterations_without_improvement = 2;
         ls_parameters.black_box_optimization_separator_parameters.maximum_number_of_strikes = 1;
@@ -537,6 +582,22 @@ void optimize_local_search_direct_trigonometry(
             LocalSearchEngine::DirectTrigonometry);
 }
 
+/**
+ * Compute the periodic packings of 'instance' (see
+ * 'Instance::get_periodic_packings') before solving its sub-instances, so
+ * that the sub-instances get them from 'instance' instead of each
+ * computing them again.
+ */
+void request_periodic_packings(
+        const Instance& instance,
+        const OptimizeParameters& parameters,
+        AlgorithmFormatter& algorithm_formatter)
+{
+    optimizationtools::Timer periodic_packings_timer = parameters.timer;
+    periodic_packings_timer.add_end_boolean(&algorithm_formatter.end_boolean());
+    instance.get_periodic_packings(periodic_packings_timer);
+}
+
 void optimize_sequential_single_knapsack(
         const Instance& instance,
         const OptimizeParameters& parameters,
@@ -544,6 +605,7 @@ void optimize_sequential_single_knapsack(
         Counter queue_size_max,
         Counter maximum_number_of_iterations)
 {
+    request_periodic_packings(instance, parameters, algorithm_formatter);
     double maximum_approximation_ratio = parameters.initial_maximum_approximation_ratio;
     for (Counter iteration = 0, growth_factor = 1;; ++iteration) {
         // The effort of each algorithm of the subproblems grows from its own
@@ -555,6 +617,9 @@ void optimize_sequential_single_knapsack(
         NodeId tree_search_periodic_packing_queue_size
             = parameters.anytime_sequential_single_knapsack_subproblem_tree_search_periodic_packing_initial_queue_size
             * growth_factor;
+        NodeId tree_search_maximal_spaces_queue_size
+            = parameters.anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_initial_queue_size
+            * growth_factor;
         Counter local_search_maximum_number_of_moves_factor
             = parameters.anytime_sequential_single_knapsack_subproblem_local_search_initial_maximum_number_of_moves_factor
             * growth_factor;
@@ -564,6 +629,8 @@ void optimize_sequential_single_knapsack(
                 .not_anytime_sequential_single_knapsack_subproblem_tree_search_queue_size;
             tree_search_periodic_packing_queue_size = parameters
                 .not_anytime_sequential_single_knapsack_subproblem_tree_search_periodic_packing_queue_size;
+            tree_search_maximal_spaces_queue_size = parameters
+                .not_anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_queue_size;
             local_search_maximum_number_of_moves_factor = parameters
                 .not_anytime_sequential_single_knapsack_subproblem_local_search_maximum_number_of_moves_factor;
             maximum_approximation_ratio = parameters.not_anytime_maximum_approximation_ratio;
@@ -578,10 +645,13 @@ void optimize_sequential_single_knapsack(
             = [&algorithm_formatter, &parameters,
             tree_search_queue_size,
             tree_search_periodic_packing_queue_size,
+            tree_search_maximal_spaces_queue_size,
             local_search_maximum_number_of_moves_factor,
             maximum_approximation_ratio](const Instance& kp_instance)
             {
                 OptimizeParameters kp_parameters;
+                // The leftovers of the sub-instance don't matter.
+                kp_parameters.post_process = false;
                 kp_parameters.seed = parameters.seed;
                 kp_parameters.verbosity_level = 0;
                 kp_parameters.timer = parameters.timer;
@@ -594,6 +664,8 @@ void optimize_sequential_single_knapsack(
                 kp_parameters.not_anytime_tree_search_queue_size = tree_search_queue_size;
                 kp_parameters.not_anytime_tree_search_periodic_packing_queue_size
                     = tree_search_periodic_packing_queue_size;
+                kp_parameters.not_anytime_tree_search_maximal_spaces_queue_size
+                    = tree_search_maximal_spaces_queue_size;
                 kp_parameters.not_anytime_local_search_maximum_number_of_moves_factor
                     = local_search_maximum_number_of_moves_factor;
                 kp_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
@@ -604,9 +676,11 @@ void optimize_sequential_single_knapsack(
         // Simplify the shapes once for all the subproblems of this iteration,
         // with the approximation budget of the whole instance, instead of
         // once per subproblem, with the much smaller budget of a single bin.
+        optimizationtools::Timer simplification_timer = parameters.timer;
+        simplification_timer.add_end_boolean(&algorithm_formatter.end_boolean());
         instance.get_simplified_instance(
                 maximum_approximation_ratio,
-                algorithm_formatter.end_boolean());
+                simplification_timer);
         SequentialValueCorrectionParameters<Instance, Solution, irregular::Output> svc_parameters;
         svc_parameters.verbosity_level = 0;
         svc_parameters.timer = parameters.timer;
@@ -658,6 +732,7 @@ void optimize_sequential_value_correction(
         const OptimizeParameters& parameters,
         AlgorithmFormatter& algorithm_formatter)
 {
+    request_periodic_packings(instance, parameters, algorithm_formatter);
     if (parameters.optimization_mode == OptimizationMode::Anytime
             || parameters.optimization_mode == OptimizationMode::Exact) {
         optimize_sequential_single_knapsack(
@@ -671,14 +746,18 @@ void optimize_sequential_value_correction(
     // Simplify the shapes once for all the subproblems, which are solved with
     // the not-anytime maximum approximation ratio, with the approximation
     // budget of the whole instance.
+    optimizationtools::Timer simplification_timer = parameters.timer;
+    simplification_timer.add_end_boolean(&algorithm_formatter.end_boolean());
     instance.get_simplified_instance(
             parameters.not_anytime_maximum_approximation_ratio,
-            algorithm_formatter.end_boolean());
+            simplification_timer);
 
     SequentialValueCorrectionFunction<Instance, Solution> kp_solve
         = [&algorithm_formatter, &parameters](const Instance& kp_instance)
         {
             OptimizeParameters kp_parameters;
+            // The leftovers of the sub-instance don't matter.
+            kp_parameters.post_process = false;
             kp_parameters.seed = parameters.seed;
             kp_parameters.verbosity_level = 0;
             kp_parameters.timer = parameters.timer;
@@ -724,6 +803,7 @@ void optimize_dichotomic_search(
         const OptimizeParameters& parameters,
         AlgorithmFormatter& algorithm_formatter)
 {
+    request_periodic_packings(instance, parameters, algorithm_formatter);
     double waste_percentage_upper_bound = std::numeric_limits<double>::infinity();
     double maximum_approximation_ratio = parameters.initial_maximum_approximation_ratio;
     for (Counter queue_size = 1;;) {
@@ -738,6 +818,8 @@ void optimize_dichotomic_search(
             = [&algorithm_formatter, &parameters, queue_size, maximum_approximation_ratio](const Instance& bpp_instance)
             {
                 OptimizeParameters bpp_parameters;
+                // The leftovers of the sub-instance don't matter.
+                bpp_parameters.post_process = false;
                 bpp_parameters.seed = parameters.seed;
                 bpp_parameters.verbosity_level = 0;
                 bpp_parameters.timer = parameters.timer;
@@ -799,10 +881,13 @@ void optimize_column_generation(
         const OptimizeParameters& parameters,
         AlgorithmFormatter& algorithm_formatter)
 {
+    request_periodic_packings(instance, parameters, algorithm_formatter);
     ColumnGenerationPricingFunction<Instance, InstanceBuilder, Solution, irregular::Output> pricing_function
         = [&algorithm_formatter, &parameters](const Instance& kp_instance, PricingType pricing_type)
         {
             OptimizeParameters kp_parameters;
+            // The leftovers of the sub-instance don't matter.
+            kp_parameters.post_process = false;
             kp_parameters.seed = parameters.seed;
             kp_parameters.verbosity_level = 0;
             kp_parameters.timer = parameters.timer;
@@ -885,6 +970,8 @@ void optimize_tree_search_maximal_spaces(
         = parameters.not_anytime_tree_search_maximal_spaces_queue_size;
     ts_ms_parameters.maximum_approximation_ratio
         = parameters.not_anytime_maximum_approximation_ratio;
+    ts_ms_parameters.use_sequential_feasibility
+        = parameters.tree_search_maximal_spaces_use_sequential_feasibility;
     ts_ms_parameters.new_solution_callback = [&algorithm_formatter](
             const packingsolver::Output<Instance, Solution>& ts_output)
     {
@@ -1194,7 +1281,7 @@ packingsolver::irregular::Output packingsolver::irregular::optimize(
     if (instance.objective() == Objective::BinPacking
             || instance.objective() == Objective::BinPackingWithLeftovers
             || instance.objective() == Objective::Knapsack
-            || instance.objective() == Objective::VariableSizedBinPacking
+            || is_variable_sized_bin_packing(instance.objective())
             || instance.objective() == Objective::Feasibility) {
         optimize_onedimensional_bound(
                 instance,
@@ -1247,7 +1334,7 @@ packingsolver::irregular::Output packingsolver::irregular::optimize(
     // Benders decomposition only supports these objectives.
     if (instance.objective() != Objective::Knapsack
             && instance.objective() != Objective::BinPacking
-            && instance.objective() != Objective::VariableSizedBinPacking) {
+            && !is_variable_sized_bin_packing(instance.objective())) {
         use_benders_decomposition = false;
     }
     if (instance.number_of_bins() <= 1) {
@@ -1475,7 +1562,7 @@ packingsolver::irregular::Output packingsolver::irregular::optimize(
                 }
             }
         }
-    } else if (instance.objective() == Objective::VariableSizedBinPacking) {
+    } else if (is_variable_sized_bin_packing(instance.objective())) {
         // Disable algorithms which are not available for this objective.
         use_milp_raster = false;
         use_local_search_linear_programming = false;
@@ -1562,7 +1649,9 @@ packingsolver::irregular::Output packingsolver::irregular::optimize(
     // 'NotAnytimeDeterministic' mode, these local formatters forward every
     // solution and bound to the shared 'algorithm_formatter' as soon as they
     // get it, instead of only at the end.
-    bool local = deterministic || post_process_applies(instance, parameters);
+    bool local = deterministic
+        || (post_process_applies(instance, parameters)
+                && instance.objective() == Objective::BinPackingWithLeftovers);
     if (local && !deterministic) {
         local_parameters.new_solution_callback = [&algorithm_formatter](const packingsolver::irregular::Output& local_output)
         {
@@ -1806,11 +1895,12 @@ packingsolver::irregular::Output packingsolver::irregular::optimize(
         }
     }
 
-    // Last bin post-process, on the best solution of each algorithm, and on
-    // the best solution overall if it doesn't come from one of them (e.g.
-    // found before running them). The best solution is copied since the
-    // post-process may replace it.
-    if (post_process_applies(instance, parameters)) {
+    // Last bin post-process, for 'BinPackingWithLeftovers', on the best
+    // solution of each algorithm, and on the best solution overall if it
+    // doesn't come from one of them (e.g. found before running them). The
+    // best solution is copied since the post-process may replace it.
+    if (post_process_applies(instance, parameters)
+            && instance.objective() == Objective::BinPackingWithLeftovers) {
         Solution solution_best = output.solution_pool.best();
         bool solution_best_found_by_an_algorithm = false;
         for (const auto& local_output: local_outputs) {

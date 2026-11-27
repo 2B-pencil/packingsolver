@@ -38,6 +38,7 @@ BranchingScheme::BranchingScheme(
     predecessors_(instance_orig.number_of_item_types())
 {
     copy_dependent_resource_consumptions_ = copy_dependent_resource_consumptions(instance_);
+    item_copies_hash_keys_ = ItemCopiesHashKeys(instance_orig.number_of_item_types());
     const Instance& instance = this->instance();
 
     // Compute bin_type_ids_ and previous_bins_volume_.
@@ -331,6 +332,8 @@ BranchingScheme::Node BranchingScheme::child_tmp(
         item_type.weight;
     node.item_number_of_copies = parent.item_number_of_copies;
     node.item_number_of_copies[insertion.item_type_id]++;
+    node.item_number_of_copies_hash = parent.item_number_of_copies_hash
+        + item_copies_hash_keys_.increment(insertion.item_type_id);
     node.number_of_items = parent.number_of_items + 1;
     node.item_volume = parent.item_volume + item_volume;
     node.item_weight = parent.item_weight + item_type.weight;
@@ -431,12 +434,13 @@ BranchingScheme::Node BranchingScheme::child_tmp(
         }
         const BinType& bin_type_orig = this->instance().bin_type(bin_type_id);
         LeftoverMode leftover_mode = this->instance().parameters().leftover_mode;
-        node.leftover_value = bin_type_orig.volume() - leftover_mode_used_box(
+        node.leftover_value = leftover_value(
+                this->instance().parameters().leftover_value_type,
                 leftover_mode,
                 bin_type_orig.box,
                 x_max,
                 y_max,
-                z_max).volume();
+                z_max);
 
         // Update the staircase of the last bin.
         if (insertion.new_bin > 0) {  // New bin.
@@ -465,6 +469,12 @@ BranchingScheme::Node BranchingScheme::child_tmp(
                 item_used_box.z);
         node.last_bin_staircase_leftover_value
             = bin_type_orig.volume() - node.last_bin_staircase.volume();
+        if (leftover_mode == LeftoverMode::Staircase) {
+            node.leftover_value = staircase_leftover_value(
+                    this->instance().parameters().leftover_value_type,
+                    bin_type_orig.box,
+                    node.last_bin_staircase.extents());
+        }
     }
 
     node.id = node_id_++;
@@ -778,7 +788,7 @@ bool BranchingScheme::better(
         const std::shared_ptr<Node>& node_2) const
 {
     switch (instance().objective()) {
-    case Objective::BinPacking: case Objective::VariableSizedBinPacking: {
+    case Objective::BinPacking: case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers: {
         if (!leaf(node_1))
             return false;
         if (!leaf(node_2))
@@ -838,7 +848,7 @@ bool BranchingScheme::bound(
         const std::shared_ptr<Node>& node_2) const
 {
     switch (instance().objective()) {
-    case Objective::BinPacking: case Objective::VariableSizedBinPacking: {
+    case Objective::BinPacking: case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers: {
         if (!leaf(node_2))
             return false;
         BinPos bin_pos = -1;
@@ -1274,10 +1284,11 @@ const packingsolver::box::TreeSearchOutput packingsolver::box::tree_search(
                     = static_cast<const treesearchsolver::IterativeBeamSearch2Output<BranchingScheme>&>(tss_output);
                 Solution solution = branching_schemes[scheme_idx].to_solution(
                         tssibs_output.solution_pool.best());
-                // The search doesn't model the static stability: let the
-                // items of the unstable bins fall, then remove the items
-                // which still can't be balanced. The bounds below are
-                // computed from the solution of the search.
+                // The search doesn't model the static stability and the
+                // maximum weights above: let the items of the bins which
+                // don't satisfy them fall, then remove the items which still
+                // can't be balanced. The bounds below are computed from the
+                // solution of the search.
                 Solution stable_solution = remove_unbalanced_items(
                         drop_items(solution));
                 std::stringstream ss;

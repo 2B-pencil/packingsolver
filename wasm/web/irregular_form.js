@@ -7,6 +7,12 @@
 import * as dxf from "./dxf.js";
 import * as svg from "./svg.js";
 
+// Objectives optimized as variable-sized bin packing: the bin types have a
+// cost and a minimum number of copies (as 'VARIABLE_SIZED_BIN_PACKING_OBJECTIVES'
+// of 'form.js', which imports this module).
+const VARIABLE_SIZED_BIN_PACKING_OBJECTIVES = [
+    "variable-sized-bin-packing", "variable-sized-bin-packing-with-leftovers"];
+
 // Shapes of a row, and the fields of their dimensions.
 export const SHAPES = {
     rectangle: "Rectangle",
@@ -385,6 +391,19 @@ export function itemRotations(row) {
             result.mirror = true;
         return result;
     });
+}
+
+// Set the rotations of all the item rows: 'rotations' a key of 'ROTATIONS'
+// other than "custom", and the mirroring. The custom ranges of the rows are
+// reset.
+export function setRotations(rows, rotations, mirror) {
+    if (!(rotations in ROTATIONS) || ROTATIONS[rotations].rotations === null)
+        throw new Error(`invalid rotations: "${rotations}".`);
+    for (const row of rows) {
+        row.rotations = rotations;
+        row.mirror = Boolean(mirror);
+        row.rotation_ranges = [defaultRotationRange()];
+    }
 }
 
 // The shapes of an item row: its shape with its holes, then its other shapes.
@@ -1018,16 +1037,16 @@ function rowCopies(row, objective, isItem) {
 }
 
 // Whether the minimum number of copies of the items (bins) is used for an
-// objective: only for the knapsack (variable-sized bin packing) objective
+// objective: only for the knapsack (variable-sized bin packing) objectives
 // (all the items must be packed with the other objectives).
 export function copiesMinUsed(objective, isItem) {
-    return objective === (isItem? "knapsack": "variable-sized-bin-packing");
+    return isItem? objective === "knapsack": VARIABLE_SIZED_BIN_PACKING_OBJECTIVES.includes(objective);
 }
 
 // Whether the profit of the items (cost of the bins) is used for an
-// objective: only for the knapsack (variable-sized bin packing) objective.
+// objective: only for the knapsack (variable-sized bin packing) objectives.
 export function valueUsed(objective, isItem) {
-    return objective === (isItem? "knapsack": "variable-sized-bin-packing");
+    return isItem? objective === "knapsack": VARIABLE_SIZED_BIN_PACKING_OBJECTIVES.includes(objective);
 }
 
 // The copies of a row, and if they can be unlimited, a checkbox which

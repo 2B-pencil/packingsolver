@@ -2098,7 +2098,7 @@ bool Reduction::companion_absorption_applies(const Instance& instance)
     // Only sound for these three objectives - see the class-level doc
     // comment's "Companion absorption" paragraph.
     if (instance.objective() != Objective::BinPacking
-            && instance.objective() != Objective::VariableSizedBinPacking
+            && !is_variable_sized_bin_packing(instance.objective())
             && instance.objective() != Objective::Feasibility)
         return false;
 
@@ -2203,7 +2203,9 @@ bool Reduction::lift_item_dimensions_applies_axis(
             return false;
         if (instance.objective() == Objective::BinPackingWithLeftovers
                 && (instance.parameters().leftover_mode == LeftoverMode::X
-                        || instance.parameters().leftover_mode == LeftoverMode::Area))
+                        || instance.parameters().leftover_mode == LeftoverMode::Area
+                        || instance.parameters().leftover_mode == LeftoverMode::AreaCut
+                        || instance.parameters().leftover_mode == LeftoverMode::Staircase))
             return false;
         if (instance.bin_type(0).semi_trailer_truck_data.is)
             return false;
@@ -2215,7 +2217,9 @@ bool Reduction::lift_item_dimensions_applies_axis(
             return false;
         if (instance.objective() == Objective::BinPackingWithLeftovers
                 && (instance.parameters().leftover_mode == LeftoverMode::Y
-                        || instance.parameters().leftover_mode == LeftoverMode::Area))
+                        || instance.parameters().leftover_mode == LeftoverMode::Area
+                        || instance.parameters().leftover_mode == LeftoverMode::AreaCut
+                        || instance.parameters().leftover_mode == LeftoverMode::Staircase))
             return false;
         if (unloading_constraint == UnloadingConstraint::OnlyXMovements
                 || unloading_constraint == UnloadingConstraint::IncreasingY)
@@ -2265,7 +2269,7 @@ bool Reduction::remove_dominated_bin_types_applies(const Instance& instance)
     // earlier than the original instance allows.
     if (instance.objective() != Objective::Knapsack
             && instance.objective() != Objective::Feasibility
-            && instance.objective() != Objective::VariableSizedBinPacking) {
+            && !is_variable_sized_bin_packing(instance.objective())) {
         return false;
     }
     return instance.number_of_bin_types() > 1;

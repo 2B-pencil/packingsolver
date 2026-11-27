@@ -4,6 +4,8 @@
 #include "irregular/periodic_packing.hpp"
 #include "irregular/empty_spaces.hpp"
 
+#include "algorithms/item_copies_hash.hpp"
+
 #include "optimizationtools/utils/utils.hpp"
 
 #include <sstream>
@@ -78,12 +80,16 @@ struct PeriodicBlock
  * sub-instances built from the same source item type; for that reason,
  * unlike periodic packings, results are never cached in the instance and
  * are always recomputed by the caller.
+ *
+ * If 'timer' needs to end, the computation stops and the blocks already
+ * computed are returned: they are valid, but some blocks may be missing.
  */
 std::vector<PeriodicBlock> compute_periodic_blocks_for_item_type(
         const Instance& instance,
         ItemTypeId item_type_id,
         const std::vector<PeriodicItemPacking>& packings,
-        const std::vector<ItemTypeRotation>& rotations);
+        const std::vector<ItemTypeRotation>& rotations,
+        const optimizationtools::Timer* timer = nullptr);
 
 /**
  * Compute the periodic blocks of all item types (see
@@ -92,11 +98,15 @@ std::vector<PeriodicBlock> compute_periodic_blocks_for_item_type(
  *
  * Their resource consumptions are computed, and the blocks which exceed the
  * capacity of a resource which is not penalized are discarded.
+ *
+ * If 'timer' needs to end, the computation stops and the blocks already
+ * computed are returned: they are valid, but some blocks may be missing.
  */
 std::vector<PeriodicBlock> compute_periodic_blocks(
         const Instance& instance,
         const std::vector<PeriodicItemPacking>& packings,
-        const std::vector<std::vector<ItemTypeRotation>>& item_type_rotations);
+        const std::vector<std::vector<ItemTypeRotation>>& item_type_rotations,
+        const optimizationtools::Timer* timer = nullptr);
 
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -161,6 +171,12 @@ public:
         std::vector<ItemPos> item_number_of_copies;
 
         /**
+         * Hash of 'item_number_of_copies', maintained incrementally (see
+         * 'ItemCopiesHashKeys').
+         */
+        std::size_t item_number_of_copies_hash = 0;
+
+        /**
          * Consumption of each resource of the bin type by the fixed items and
          * the placed blocks: the sum of their consumptions. Empty iff the bin
          * type has no resources.
@@ -216,6 +232,12 @@ public:
         double gamma_2 = 0.4732;
         double delta_2 = 0.0366;
         double configuration_switch_threshold = 0.6740;
+
+        /**
+         * Timer, checked while the blocks are built: if it needs to end,
+         * the branching scheme only has the blocks already built.
+         */
+        optimizationtools::Timer timer;
     };
 
     /**
@@ -310,7 +332,6 @@ public:
 
     struct NodeHasher
     {
-        std::hash<ItemPos> hasher;
         const BranchingSchemePeriodicPacking& branching_scheme;
 
         NodeHasher(const BranchingSchemePeriodicPacking& bs): branching_scheme(bs) {}
@@ -325,10 +346,7 @@ public:
         inline std::size_t operator()(
                 const std::shared_ptr<Node>& node) const
         {
-            std::size_t hash = 0;
-            for (ItemPos copies: node->item_number_of_copies)
-                optimizationtools::hash_combine(hash, hasher(copies));
-            return hash;
+            return node->item_number_of_copies_hash;
         }
     };
 
@@ -363,6 +381,9 @@ private:
     const Instance& instance_;
     std::vector<PeriodicBlock> blocks_;
     Parameters parameters_;
+
+    /** Keys of the hashes of the numbers of copies of the item types. */
+    ItemCopiesHashKeys item_copies_hash_keys_;
 
     /**
      * Rectangles covering the obstacles of the bin (defects, borders and

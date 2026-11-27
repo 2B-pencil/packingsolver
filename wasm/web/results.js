@@ -20,6 +20,7 @@ export const OBJECTIVE_VALUES = {
     "bin-packing": {label: "Bins", value: (s) => s.NumberOfBins},
     "variable-sized-bin-packing": {label: "Cost", value: (s) => s.BinCost},
     "bin-packing-with-leftovers": {label: "Leftover", value: (s) => s.LeftoverValue},
+    "variable-sized-bin-packing-with-leftovers": {label: "Net cost", value: (s) => s.NetCost},
     "bin-packing-cutting-cost": {label: "Cutting cost", value: (s) => s.CuttingCost},
     "open-dimension-x": {label: "Length", value: (s) => (s.XMax !== undefined)? s.XMax: s.Width},
     "open-dimension-y": {label: "Length", value: (s) => (s.YMax !== undefined)? s.YMax: s.Height},
@@ -92,7 +93,9 @@ export function formatPercent(ratio) {
 // along the open dimension: 'DensityX' / 'DensityY' (only the irregular
 // solutions have them). Otherwise, the space used is the items plus 'Waste'
 // (the space used minus the items), or for irregular, which has no 'Waste',
-// 'BinArea' minus 'LeftoverValue'. With nesting lengths (onedimensional), the
+// 'BinArea' minus 'LeftoverArea' ('LeftoverValue' for the solutions stored
+// before 'LeftoverArea' was added, when it was an area). With nesting lengths
+// (onedimensional), the
 // items occupy less than their length: 'ItemNestedLength'.
 function density(solution, objective) {
     const openDimensionDensity = {"open-dimension-x": solution.DensityX, "open-dimension-y": solution.DensityY}[objective];
@@ -106,6 +109,8 @@ function density(solution, objective) {
     let used = null;
     if (finite(solution.Waste) !== null)
         used = occupied + solution.Waste;
+    else if (finite(solution.BinArea) !== null && finite(solution.LeftoverArea) !== null)
+        used = solution.BinArea - solution.LeftoverArea;
     else if (finite(solution.BinArea) !== null && finite(solution.LeftoverValue) !== null)
         used = solution.BinArea - solution.LeftoverValue;
     return (used !== null && used > 0)? occupied / used: null;
@@ -225,5 +230,45 @@ export function progressFigure(progress, result, colors) {
             showlegend: data.length > 1,
             legend: {orientation: "h", x: 0, y: 1, yanchor: "bottom"},
         },
+    };
+}
+
+/////////////////////////////////////////////////////////////////////////////
+// Report a solution
+/////////////////////////////////////////////////////////////////////////////
+
+export const ISSUES_URL = "https://github.com/fontanf/packingsolver/issues/new";
+
+// GitHub refuses longer URLs.
+export const MAXIMUM_ISSUE_URL_LENGTH = 8000;
+
+// The URL opening a GitHub issue about a solution: its title and body filled
+// in. GitHub can't attach a file from a URL: the instance ('instance', its
+// JSON object) is in the body if it fits ('inlined' true), otherwise the body
+// asks to attach the file 'fileName'. 'summary' describes the solution.
+export function issueUrl({problemType, objective, parameters, summary, instance, fileName}) {
+    const url = (body) => ISSUES_URL
+        + "?title=" + encodeURIComponent(`Solution not satisfying (${problemType}, ${objective})`)
+        + "&body=" + encodeURIComponent(body);
+    const body = (instanceText) => [
+        "<!-- What is wrong with the solution? What did you expect? -->",
+        "",
+        "",
+        `**Problem type:** ${problemType}`,
+        `**Objective:** ${objective}`,
+        `**Parameters:** \`${JSON.stringify(parameters)}\``,
+        `**Solution:** ${summary}`,
+        "",
+        "**Instance:**",
+        instanceText,
+        "",
+        "_Opened from the PackingSolver web page._",
+    ].join("\n");
+    const inlined = url(body("```json\n" + JSON.stringify(instance) + "\n```"));
+    if (inlined.length <= MAXIMUM_ISSUE_URL_LENGTH)
+        return {url: inlined, inlined: true};
+    return {
+        url: url(body(`<!-- Drag and drop the downloaded file "${fileName}" here. -->`)),
+        inlined: false,
     };
 }

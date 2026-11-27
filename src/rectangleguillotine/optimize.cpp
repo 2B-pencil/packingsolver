@@ -165,7 +165,7 @@ void optimize_onedimensional_bound(
     // same cost), so the bound the onedimensional solver finds for it
     // (which runs the same dichotomic search) is a valid lower bound here.
     onedimensional::InstanceBuilder onedim_instance_builder;
-    onedim_instance_builder.set_objective(instance.objective());
+    onedim_instance_builder.set_objective(onedimensional_subproblem_objective(instance.objective()));
     for (BinTypeId bin_type_id = 0;
             bin_type_id < instance.number_of_bin_types();
             ++bin_type_id) {
@@ -228,7 +228,7 @@ void optimize_onedimensional_bound(
         algorithm_formatter.update_knapsack_bound(
                 onedim_output.knapsack_bound + negative_penalty_sum(instance));
         break;
-    } case Objective::VariableSizedBinPacking: {
+    } case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers: {
         algorithm_formatter.update_variable_sized_bin_packing_bound(
                 onedim_output.variable_sized_bin_packing_bound);
         break;
@@ -500,10 +500,14 @@ bool tree_search_maximal_spaces_supported(
  */
 void request_blocks(
         const Instance& instance,
+        const OptimizeParameters& parameters,
         AlgorithmFormatter& algorithm_formatter)
 {
-    if (tree_search_maximal_spaces_supported(instance))
-        instance.get_blocks(algorithm_formatter.end_boolean());
+    if (!tree_search_maximal_spaces_supported(instance))
+        return;
+    optimizationtools::Timer blocks_timer = parameters.timer;
+    blocks_timer.add_end_boolean(&algorithm_formatter.end_boolean());
+    instance.get_blocks(blocks_timer);
 }
 
 void optimize_sequential_single_knapsack(
@@ -511,7 +515,7 @@ void optimize_sequential_single_knapsack(
         const OptimizeParameters& parameters,
         AlgorithmFormatter& algorithm_formatter)
 {
-    request_blocks(instance, algorithm_formatter);
+    request_blocks(instance, parameters, algorithm_formatter);
     for (Counter iteration = 0, queue_size = 1;; ++iteration) {
         NodeId queue_size_ms = queue_size;
         if (parameters.optimization_mode != OptimizationMode::Anytime
@@ -585,7 +589,7 @@ void optimize_sequential_value_correction(
         const OptimizeParameters& parameters,
         AlgorithmFormatter& algorithm_formatter)
 {
-    request_blocks(instance, algorithm_formatter);
+    request_blocks(instance, parameters, algorithm_formatter);
     SequentialValueCorrectionFunction<Instance, Solution> kp_solve
         = [&algorithm_formatter, &parameters](const Instance& kp_instance)
         {
@@ -701,7 +705,7 @@ void optimize_column_generation(
         AlgorithmFormatter& algorithm_formatter,
         BinPos lower_bound)
 {
-    request_blocks(instance, algorithm_formatter);
+    request_blocks(instance, parameters, algorithm_formatter);
     ColumnGenerationPricingFunction<Instance, InstanceBuilder, Solution, rectangleguillotine::Output> pricing_function
         = [&algorithm_formatter, &parameters](const Instance& kp_instance, PricingType pricing_type)
         {
@@ -910,7 +914,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
     if (instance.objective() == Objective::BinPacking
             || instance.objective() == Objective::BinPackingWithLeftovers
             || instance.objective() == Objective::Knapsack
-            || instance.objective() == Objective::VariableSizedBinPacking
+            || is_variable_sized_bin_packing(instance.objective())
             || instance.objective() == Objective::Feasibility) {
         optimize_onedimensional_bound(
                 instance,
@@ -1160,7 +1164,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                 }
             }
         }
-    } else if (instance.objective() == Objective::VariableSizedBinPacking) {
+    } else if (is_variable_sized_bin_packing(instance.objective())) {
         // Disable algorithms which are not available for this objective.
         use_column_generation_strips = false;
         use_sequential_strips_onedimensional = false;

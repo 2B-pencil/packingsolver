@@ -55,19 +55,27 @@ Direction default_direction(
     const BinType& bin_type = instance.bin_type(bin_type_id);
     bool lengthwise = (bin_type.aabb_scaled.x_max - bin_type.aabb_scaled.x_min) >= (bin_type.aabb_scaled.y_max - bin_type.aabb_scaled.y_min);
     switch (instance.parameters().leftover_mode) {
-    case LeftoverMode::BottomLeft: {
+    case LeftoverMode::BottomLeft:
+    case LeftoverMode::BottomLeftCut:
+    case LeftoverMode::BottomLeftStaircase: {
         return (lengthwise)?
             Direction::LeftToRightThenBottomToTop:
             Direction::BottomToTopThenLeftToRight;
-    } case LeftoverMode::BottomRight: {
+    } case LeftoverMode::BottomRight:
+    case LeftoverMode::BottomRightCut:
+    case LeftoverMode::BottomRightStaircase: {
         return (lengthwise)?
             Direction::RightToLeftThenBottomToTop:
             Direction::BottomToTopThenRightToLeft;
-    } case LeftoverMode::TopLeft: {
+    } case LeftoverMode::TopLeft:
+    case LeftoverMode::TopLeftCut:
+    case LeftoverMode::TopLeftStaircase: {
         return (lengthwise)?
             Direction::LeftToRightThenTopToBottom:
             Direction::TopToBottomThenLeftToRight;
-    } case LeftoverMode::TopRight: {
+    } case LeftoverMode::TopRight:
+    case LeftoverMode::TopRightCut:
+    case LeftoverMode::TopRightStaircase: {
         return (lengthwise)?
             Direction::RightToLeftThenTopToBottom:
             Direction::TopToBottomThenRightToLeft;
@@ -79,6 +87,12 @@ Direction default_direction(
         return Direction::BottomToTopThenLeftToRight;
     } case LeftoverMode::Top: {
         return Direction::TopToBottomThenLeftToRight;
+    } default: {
+        std::stringstream ss;
+        ss << FUNC_SIGNATURE << ": "
+            << "unsupported leftover mode \""
+            << instance.parameters().leftover_mode << "\".";
+        throw std::logic_error(ss.str());
     }
     }
     return Direction::LeftToRightThenBottomToTop;
@@ -100,10 +114,14 @@ SimplifiedInstance compute_simplified_instance(
         const Instance& instance,
         double maximum_approximation_ratio)
 {
+    // Already ended, so that the simplified shapes are only returned if
+    // they have already been computed.
     bool end = true;
+    optimizationtools::Timer timer;
+    timer.add_end_boolean(&end);
     const SimplifiedInstance* simplified_instance = instance.get_simplified_instance(
             maximum_approximation_ratio,
-            end);
+            timer);
     if (simplified_instance != nullptr)
         return *simplified_instance;
     return shape_simplification(instance, maximum_approximation_ratio);
@@ -120,6 +138,7 @@ BranchingScheme::BranchingScheme(
                 parameters.maximum_approximation_ratio)),
     parameters_(parameters)
 {
+    item_copies_hash_keys_ = ItemCopiesHashKeys(instance_.number_of_item_types());
     copy_dependent_resource_consumptions_ = copy_dependent_resource_consumptions(instance_);
     // Compute bin_type_ids_ and previous_bins_area_.
     //
@@ -718,6 +737,8 @@ BranchingScheme::Node BranchingScheme::child_tmp(
     node.item_number_of_copies = parent.item_number_of_copies;
     const ItemType& item_type = instance_.item_type(trapezoid_set.item_type_id);
     node.item_number_of_copies[trapezoid_set.item_type_id]++;
+    node.item_number_of_copies_hash = parent.item_number_of_copies_hash
+        + item_copies_hash_keys_.increment(trapezoid_set.item_type_id);
     node.number_of_items = parent.number_of_items + 1;
     node.item_area = parent.item_area + item_type.area_scaled;
     //std::cout << "parent.item_area " << parent.item_area << " item_area " << item_type.area << std::endl;
@@ -811,6 +832,7 @@ BranchingScheme::Node BranchingScheme::child_tmp(
     items_aabb.x_max = node.x_max;
     items_aabb.y_max = node.y_max;
     node.leftover_value = leftover_value(
+            instance().parameters().leftover_value_type,
             instance().parameters().leftover_mode,
             bin_type.aabb_orig,
             items_aabb);
@@ -841,6 +863,11 @@ BranchingScheme::Node BranchingScheme::child_tmp(
             item_aabb);
     node.last_bin_staircase_leftover_value
         = node.last_bin_staircase.leftover_value(bin_type.aabb_orig);
+    if (leftover_mode_staircase(instance().parameters().leftover_mode)) {
+        node.leftover_value = node.last_bin_staircase.value(
+                instance().parameters().leftover_value_type,
+                bin_type.aabb_orig);
+    }
 
     node.id = node_id_++;
     //std::cout << "node.id " << node.id << std::endl;
@@ -1358,6 +1385,9 @@ const std::shared_ptr<BranchingScheme::Node> BranchingScheme::root() const
         for (const FixedItem& fixed_item: bin_type.fixed_items) {
             const ItemType& item_type = instance().item_type(fixed_item.item_type_id);
             node.item_number_of_copies[fixed_item.item_type_id] += bin_type.copies;
+            node.item_number_of_copies_hash += item_copies_hash_keys_.increment(
+                    fixed_item.item_type_id,
+                    bin_type.copies);
             node.number_of_items += bin_type.copies;
             node.item_area += bin_type.copies * item_type.area_scaled;
             node.item_convex_hull_area += bin_type.copies * item_types_convex_hull_area_[fixed_item.item_type_id];
@@ -1374,7 +1404,7 @@ bool BranchingScheme::better(
         const std::shared_ptr<Node>& node_2) const
 {
     switch (instance().objective()) {
-    case Objective::BinPacking: case Objective::VariableSizedBinPacking: {
+    case Objective::BinPacking: case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers: {
         if (!leaf(node_1))
             return false;
         if (!leaf(node_2))
@@ -1389,13 +1419,13 @@ bool BranchingScheme::better(
             return node_2->number_of_bins > node_1->number_of_bins;
         // Same comparison as 'Solution::operator<'.
         if (shape::strictly_greater(
-                    std::sqrt(node_1->leftover_value),
-                    std::sqrt(node_2->leftover_value))) {
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_1->leftover_value),
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_2->leftover_value))) {
             return true;
         }
         if (shape::strictly_greater(
-                    std::sqrt(node_2->leftover_value),
-                    std::sqrt(node_1->leftover_value))) {
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_2->leftover_value),
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_1->leftover_value))) {
             return false;
         }
         if (shape::strictly_greater(
@@ -1411,13 +1441,13 @@ bool BranchingScheme::better(
         if (!instance().parameters().leftover_all_bins)
             return false;
         if (shape::strictly_greater(
-                    std::sqrt(node_1->previous_bins_leftover_value + node_1->leftover_value),
-                    std::sqrt(node_2->previous_bins_leftover_value + node_2->leftover_value))) {
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_1->previous_bins_leftover_value + node_1->leftover_value),
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_2->previous_bins_leftover_value + node_2->leftover_value))) {
             return true;
         }
         if (shape::strictly_greater(
-                    std::sqrt(node_2->previous_bins_leftover_value + node_2->leftover_value),
-                    std::sqrt(node_1->previous_bins_leftover_value + node_1->leftover_value))) {
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_2->previous_bins_leftover_value + node_2->leftover_value),
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_1->previous_bins_leftover_value + node_1->leftover_value))) {
             return false;
         }
         return shape::strictly_greater(
@@ -1455,7 +1485,7 @@ bool BranchingScheme::bound(
         const std::shared_ptr<Node>& node_2) const
 {
     switch (instance().objective()) {
-    case Objective::BinPacking: case Objective::VariableSizedBinPacking: {
+    case Objective::BinPacking: case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers: {
         if (!leaf(node_2))
             return false;
         return (node_1->number_of_bins >= node_2->number_of_bins);
@@ -1470,13 +1500,13 @@ bool BranchingScheme::bound(
         // The leftover values and the staircase leftover values of a node
         // are upper bounds of the ones of its descendants in the same bin.
         if (shape::strictly_greater(
-                    std::sqrt(node_1->leftover_value),
-                    std::sqrt(node_2->leftover_value))) {
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_1->leftover_value),
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_2->leftover_value))) {
             return false;
         }
         if (shape::strictly_greater(
-                    std::sqrt(node_2->leftover_value),
-                    std::sqrt(node_1->leftover_value))) {
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_2->leftover_value),
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_1->leftover_value))) {
             return true;
         }
         if (shape::strictly_greater(
@@ -1492,13 +1522,13 @@ bool BranchingScheme::bound(
         if (!instance().parameters().leftover_all_bins)
             return true;
         if (shape::strictly_greater(
-                    std::sqrt(node_1->previous_bins_leftover_value + node_1->leftover_value),
-                    std::sqrt(node_2->previous_bins_leftover_value + node_2->leftover_value))) {
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_1->previous_bins_leftover_value + node_1->leftover_value),
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_2->previous_bins_leftover_value + node_2->leftover_value))) {
             return false;
         }
         if (shape::strictly_greater(
-                    std::sqrt(node_2->previous_bins_leftover_value + node_2->leftover_value),
-                    std::sqrt(node_1->previous_bins_leftover_value + node_1->leftover_value))) {
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_2->previous_bins_leftover_value + node_2->leftover_value),
+                    leftover_value_length_2d(instance().parameters().leftover_value_type, node_1->previous_bins_leftover_value + node_1->leftover_value))) {
             return true;
         }
         return !shape::strictly_greater(
@@ -2096,7 +2126,9 @@ const packingsolver::irregular::TreeSearchOutput packingsolver::irregular::tree_
     } else if (instance.number_of_bins() == 1) {
         if (instance.objective() == Objective::BinPackingWithLeftovers) {
             switch (instance.parameters().leftover_mode) {
-            case LeftoverMode::BottomLeft: {
+            case LeftoverMode::BottomLeft:
+            case LeftoverMode::BottomLeftCut:
+            case LeftoverMode::BottomLeftStaircase: {
                 directions = {
                     Direction::LeftToRightThenBottomToTop,
                     Direction::BottomToTopThenLeftToRight,
@@ -2104,7 +2136,9 @@ const packingsolver::irregular::TreeSearchOutput packingsolver::irregular::tree_
                     //Direction::BottomToTopThenRightToLeft,
                 };
                 break;
-            } case LeftoverMode::BottomRight: {
+            } case LeftoverMode::BottomRight:
+            case LeftoverMode::BottomRightCut:
+            case LeftoverMode::BottomRightStaircase: {
                 directions = {
                     Direction::RightToLeftThenBottomToTop,
                     Direction::BottomToTopThenLeftToRight,
@@ -2112,7 +2146,9 @@ const packingsolver::irregular::TreeSearchOutput packingsolver::irregular::tree_
                     //Direction::BottomToTopThenRightToLeft,
                 };
                 break;
-            } case LeftoverMode::TopLeft: {
+            } case LeftoverMode::TopLeft:
+            case LeftoverMode::TopLeftCut:
+            case LeftoverMode::TopLeftStaircase: {
                 directions = {
                     Direction::LeftToRightThenBottomToTop,
                     Direction::TopToBottomThenLeftToRight,
@@ -2120,7 +2156,9 @@ const packingsolver::irregular::TreeSearchOutput packingsolver::irregular::tree_
                     //Direction::TopToBottomThenRightToLeft,
                 };
                 break;
-            } case LeftoverMode::TopRight: {
+            } case LeftoverMode::TopRight:
+            case LeftoverMode::TopRightCut:
+            case LeftoverMode::TopRightStaircase: {
                 directions = {
                     Direction::RightToLeftThenBottomToTop,
                     Direction::TopToBottomThenLeftToRight,
@@ -2152,6 +2190,12 @@ const packingsolver::irregular::TreeSearchOutput packingsolver::irregular::tree_
                     Direction::TopToBottomThenRightToLeft,
                 };
                 break;
+            } default: {
+                std::stringstream ss;
+                ss << FUNC_SIGNATURE << ": "
+                    << "unsupported leftover mode \""
+                    << instance.parameters().leftover_mode << "\".";
+                throw std::logic_error(ss.str());
             }
             }
         } else {
@@ -2164,16 +2208,24 @@ const packingsolver::irregular::TreeSearchOutput packingsolver::irregular::tree_
         }
     } else {
         switch (instance.parameters().leftover_mode) {
-        case LeftoverMode::BottomLeft: {
+        case LeftoverMode::BottomLeft:
+        case LeftoverMode::BottomLeftCut:
+        case LeftoverMode::BottomLeftStaircase: {
             directions = {Direction::LeftToRightThenBottomToTop};
             break;
-        } case LeftoverMode::BottomRight: {
+        } case LeftoverMode::BottomRight:
+        case LeftoverMode::BottomRightCut:
+        case LeftoverMode::BottomRightStaircase: {
             directions = {Direction::RightToLeftThenBottomToTop};
             break;
-        } case LeftoverMode::TopLeft: {
+        } case LeftoverMode::TopLeft:
+        case LeftoverMode::TopLeftCut:
+        case LeftoverMode::TopLeftStaircase: {
             directions = {Direction::LeftToRightThenTopToBottom,};
             break;
-        } case LeftoverMode::TopRight: {
+        } case LeftoverMode::TopRight:
+        case LeftoverMode::TopRightCut:
+        case LeftoverMode::TopRightStaircase: {
             directions = {Direction::RightToLeftThenTopToBottom};
             break;
         } case LeftoverMode::Left: {
@@ -2188,6 +2240,12 @@ const packingsolver::irregular::TreeSearchOutput packingsolver::irregular::tree_
         } case LeftoverMode::Top: {
             directions = {Direction::TopToBottomThenLeftToRight};
             break;
+        } default: {
+            std::stringstream ss;
+            ss << FUNC_SIGNATURE << ": "
+                << "unsupported leftover mode \""
+                << instance.parameters().leftover_mode << "\".";
+            throw std::logic_error(ss.str());
         }
         }
     }

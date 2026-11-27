@@ -1,5 +1,7 @@
 #include "packingsolver/box/instance.hpp"
 
+#include "algorithms/leftover.hpp"
+
 #include <cmath>
 #include <fstream>
 #include <iomanip>
@@ -110,6 +112,16 @@ std::istream& box::operator>>(
         leftover_mode = LeftoverMode::YZ;
     } else if (token == "xyz" || token == "XYZ") {
         leftover_mode = LeftoverMode::XYZ;
+    } else if (token == "xy-cut" || token == "XYCut") {
+        leftover_mode = LeftoverMode::XYCut;
+    } else if (token == "xz-cut" || token == "XZCut") {
+        leftover_mode = LeftoverMode::XZCut;
+    } else if (token == "yz-cut" || token == "YZCut") {
+        leftover_mode = LeftoverMode::YZCut;
+    } else if (token == "xyz-cut" || token == "XYZCut") {
+        leftover_mode = LeftoverMode::XYZCut;
+    } else if (token == "staircase" || token == "Staircase") {
+        leftover_mode = LeftoverMode::Staircase;
     } else {
         in.setstate(std::ios_base::failbit);
     }
@@ -142,9 +154,55 @@ std::ostream& box::operator<<(
     } case LeftoverMode::XYZ: {
         os << "XYZ";
         break;
+    } case LeftoverMode::XYCut: {
+        os << "XYCut";
+        break;
+    } case LeftoverMode::XZCut: {
+        os << "XZCut";
+        break;
+    } case LeftoverMode::YZCut: {
+        os << "YZCut";
+        break;
+    } case LeftoverMode::XYZCut: {
+        os << "XYZCut";
+        break;
+    } case LeftoverMode::Staircase: {
+        os << "Staircase";
+        break;
     }
     }
     return os;
+}
+
+double box::leftover_value(
+        LeftoverValueType leftover_value_type,
+        LeftoverMode leftover_mode,
+        const Box& bin,
+        Length x_max,
+        Length y_max,
+        Length z_max)
+{
+    Box used_box = leftover_mode_used_box(leftover_mode, bin, x_max, y_max, z_max);
+    return packingsolver::leftover_value<3>(
+            leftover_value_type,
+            {(double)bin.x, (double)bin.y, (double)bin.z},
+            {(double)used_box.x, (double)used_box.y, (double)used_box.z},
+            leftover_mode_cut(leftover_mode));
+}
+
+double box::staircase_leftover_value(
+        LeftoverValueType leftover_value_type,
+        const Box& bin,
+        const std::vector<std::array<Length, 3>>& extents)
+{
+    std::vector<std::array<double, 3>> extents_dbl;
+    extents_dbl.reserve(extents.size());
+    for (const auto& extent: extents)
+        extents_dbl.push_back({(double)extent[0], (double)extent[1], (double)extent[2]});
+    return packingsolver::staircase_leftover_value<3>(
+            leftover_value_type,
+            {(double)bin.x, (double)bin.y, (double)bin.z},
+            extents_dbl);
 }
 
 std::ostream& box::operator<<(
@@ -238,6 +296,7 @@ std::ostream& Instance::format(
         if (this->objective() == Objective::BinPackingWithLeftovers) {
             os
                 << "Leftover mode:         " << this->parameters().leftover_mode << std::endl
+                << "Leftover value type:   " << this->parameters().leftover_value_type << std::endl
                 << "Leftover all bins:     " << this->parameters().leftover_all_bins << std::endl
                 ;
         }
@@ -313,6 +372,7 @@ std::ostream& Instance::format(
             << std::setw(10) << "Copies"
             << std::setw(10) << "Rotations"
             << std::setw(10) << "Weight"
+            << std::setw(12) << "Max w. abv."
             << std::endl
             << std::setw(10) << "---------"
             << std::setw(10) << "-"
@@ -322,6 +382,7 @@ std::ostream& Instance::format(
             << std::setw(10) << "------"
             << std::setw(10) << "---------"
             << std::setw(10) << "------"
+            << std::setw(12) << "-----------"
             << std::endl;
         for (ItemTypeId item_type_id = 0;
                 item_type_id < this->number_of_item_types();
@@ -336,6 +397,7 @@ std::ostream& Instance::format(
                 << std::setw(10) << item_type.copies
                 << std::setw(10) << item_type.rotations.size()
                 << std::setw(10) << item_type.weight
+                << std::setw(12) << item_type.maximum_weight_above
                 << std::endl;
         }
     }
@@ -399,6 +461,11 @@ void Instance::write_json(
         std::stringstream ss;
         ss << parameters().leftover_mode;
         j["leftover_mode"] = ss.str();
+    }
+    {
+        std::stringstream ss;
+        ss << parameters().leftover_value_type;
+        j["leftover_value_type"] = ss.str();
     }
     j["leftover_all_bins"] = parameters().leftover_all_bins;
     j["static_stability"] = parameters().static_stability;
@@ -467,6 +534,8 @@ void Instance::write_json(
         json_item_type["copies"] = item_type.copies;
         json_item_type["copies_min"] = item_type.copies_min;
         json_item_type["weight"] = item_type.weight;
+        if (item_type.maximum_weight_above != std::numeric_limits<Weight>::infinity())
+            json_item_type["maximum_weight_above"] = item_type.maximum_weight_above;
         json_item_type["rotations"] = nlohmann::json::array();
         for (Rotation rotation: item_type.rotations)
             json_item_type["rotations"].push_back(to_string(rotation));
@@ -504,7 +573,8 @@ void Instance::write_item_types(
         "ROTATION_YZX,"
         "ROTATION_XZY,"
         "ROTATION_ZXY,"
-        "WEIGHT" << std::endl;
+        "WEIGHT,"
+        "MAXIMUM_WEIGHT_ABOVE" << std::endl;
     for (ItemTypeId item_type_id = 0;
             item_type_id < this->number_of_item_types();
             ++item_type_id) {
@@ -523,7 +593,8 @@ void Instance::write_item_types(
             << (item_type.can_rotate(Rotation::YZX)? 1: 0) << ","
             << (item_type.can_rotate(Rotation::XZY)? 1: 0) << ","
             << (item_type.can_rotate(Rotation::ZXY)? 1: 0) << ","
-            << item_type.weight << std::endl;
+            << item_type.weight << ","
+            << item_type.maximum_weight_above << std::endl;
     }
 }
 
