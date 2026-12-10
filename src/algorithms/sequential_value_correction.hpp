@@ -449,8 +449,11 @@ SequentialValueCorrectionOutput<Instance, Solution, Output> sequential_value_cor
                 kp_instance_builder.set_parameters(instance.parameters());
                 kp_instance_builder.set_original_instance(instance);
                 BinTypeId kp_bin_type_id = kp_instance_builder.add_bin_type_from_original_instance(bin_type_id);
-                kp_instance_builder.set_bin_type_copies(kp_bin_type_id, 1);
+                // Reset 'copies_min' to 0 before 'copies': 'add_bin_type_from_original_instance'
+                // copied the original bin type's own 'copies_min', which could otherwise
+                // be larger than 1 and make 'set_bin_type_copies' reject it.
                 kp_instance_builder.set_bin_type_copies_min(kp_bin_type_id, 0);
+                kp_instance_builder.set_bin_type_copies(kp_bin_type_id, 1);
                 std::vector<ItemTypeId> kp2orig;
                 for (ItemTypeId item_type_id = 0;
                         item_type_id < instance.number_of_item_types();
@@ -523,8 +526,9 @@ SequentialValueCorrectionOutput<Instance, Solution, Output> sequential_value_cor
                     bppl_instance_builder.set_parameters(instance.parameters());
                     bppl_instance_builder.set_original_instance(instance);
                     BinTypeId bppl_bin_type_id = bppl_instance_builder.add_bin_type_from_original_instance(bin_type_id);
-                    bppl_instance_builder.set_bin_type_copies(bppl_bin_type_id, 1);
+                    // Same ordering constraint as above: 'copies_min' before 'copies'.
                     bppl_instance_builder.set_bin_type_copies_min(bppl_bin_type_id, 0);
+                    bppl_instance_builder.set_bin_type_copies(bppl_bin_type_id, 1);
                     for (ItemTypeId item_type_id: kp2orig) {
                         ItemPos free_copies = instance.item_type(item_type_id).copies
                             - instance.item_type(item_type_id).copies_fixed

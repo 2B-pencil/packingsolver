@@ -437,8 +437,11 @@ PricingOutput ColumnGenerationPricingSolver<Instance, InstanceBuilder, Solution,
         kp_instance_builder.set_parameters(instance_.parameters());
         kp_instance_builder.set_original_instance(instance_);
         BinTypeId kp_bin_type_id = kp_instance_builder.add_bin_type_from_original_instance(bin_type_id);
-        kp_instance_builder.set_bin_type_copies(kp_bin_type_id, 1);
+        // Reset 'copies_min' to 0 before 'copies': 'add_bin_type_from_original_instance'
+        // copied the original bin type's own 'copies_min', which could otherwise be
+        // larger than 1 and make 'set_bin_type_copies' reject it.
         kp_instance_builder.set_bin_type_copies_min(kp_bin_type_id, 0);
+        kp_instance_builder.set_bin_type_copies(kp_bin_type_id, 1);
         std::vector<ItemTypeId> kp2vbpp;
         for (ItemTypeId item_type_id = 0;
                 item_type_id < instance_.number_of_item_types();

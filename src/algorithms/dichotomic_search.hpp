@@ -238,8 +238,12 @@ DichotomicSearchOutput<Instance, Solution, Output> dichotomic_search(
                 if (bin_copies[bin_type_id] > 0) {
                     //std::cout << "bin_type_id " << i << " " << bin_copies[i] << " " << instance.bin_type(i).space() << std::endl;
                     BinTypeId bpp_bin_type_id = bpp_instance_builder.add_bin_type_from_original_instance(bin_type_id);
-                    bpp_instance_builder.set_bin_type_copies(bpp_bin_type_id, bin_copies[bin_type_id]);
+                    // Reset 'copies_min' to 0 before 'copies': 'add_bin_type_from_original_instance'
+                    // copied the original bin type's own 'copies_min', which could otherwise
+                    // be larger than 'bin_copies[bin_type_id]' and make 'set_bin_type_copies'
+                    // reject it.
                     bpp_instance_builder.set_bin_type_copies_min(bpp_bin_type_id, 0);
+                    bpp_instance_builder.set_bin_type_copies(bpp_bin_type_id, bin_copies[bin_type_id]);
                     bin_types_bpp2ps.push_back(bin_type_id);
                     number_of_bins += bin_copies[bin_type_id];
                 }
@@ -250,8 +254,9 @@ DichotomicSearchOutput<Instance, Solution, Output> dichotomic_search(
                 if (copies > 0) {
                     //std::cout << "bin_type_id " << i << " " << bin_copies[i] << " " << instance.bin_type(i).space() << std::endl;
                     BinTypeId bpp_bin_type_id = bpp_instance_builder.add_bin_type_from_original_instance(bin_type_id);
-                    bpp_instance_builder.set_bin_type_copies(bpp_bin_type_id, copies);
+                    // Same ordering constraint as above: 'copies_min' before 'copies'.
                     bpp_instance_builder.set_bin_type_copies_min(bpp_bin_type_id, 0);
+                    bpp_instance_builder.set_bin_type_copies(bpp_bin_type_id, copies);
                     bin_types_bpp2ps.push_back(bin_type_id);
                 }
             }
