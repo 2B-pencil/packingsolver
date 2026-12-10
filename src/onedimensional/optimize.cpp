@@ -623,7 +623,7 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
         OptimizeParameters parameters_without_spacing = parameters;
         parameters_without_spacing.verbosity_level = 0;
         parameters_without_spacing.new_solution_callback = report_output;
-        Output output_without_spacing = optimize(
+        packingsolver::onedimensional::Output output_without_spacing = optimize(
                 instance_without_spacing,
                 parameters_without_spacing);
         report_output(output_without_spacing);
