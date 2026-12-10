@@ -76,6 +76,7 @@ int main(int argc, char *argv[])
             ("bin-packing-goal,", po::value<BinPos>(), "goal of the bin-packing objective: stop as soon as a solution with at most this number of bins is found")
             ("knapsack-goal,", po::value<Profit>(), "goal of the knapsack objective: stop as soon as a solution with at least this profit is found")
             ("variable-sized-bin-packing-goal,", po::value<Profit>(), "goal of the variable-sized-bin-packing objective: stop as soon as a solution with at most this cost is found")
+            ("item-item-minimum-spacing,", po::value<Length>(), "minimum spacing between two consecutive items of a bin")
 
             ("output,o", po::value<std::string>(), "Output path")
             ("certificate,c", po::value<std::string>(), "Certificate path")
@@ -93,7 +94,6 @@ int main(int argc, char *argv[])
             ("optimization-mode,", po::value<OptimizationMode>(), "set optimization mode")
             ("use-dual-feasible-functions,", po::value<bool>(), "force running the dual feasible functions bound/infeasibility check even if the instance has more items than the default criterion allows")
             ("use-tree-search,", po::value<bool>(), "enable tree search algorithm")
-            ("use-sequential-single-knapsack,", po::value<bool>(), "enable sequential-single-knapsack")
             ("use-sequential-value-correction,", po::value<bool>(), "enable sequential-value-correction")
             ("use-column-generation,", po::value<bool>(), "enable column-generation")
             ("use-dichotomic-search,", po::value<bool>(), "enable dichotomic search")
@@ -101,11 +101,14 @@ int main(int argc, char *argv[])
             ("sequential-value-correction-number-of-iterations,", po::value<Counter>(), "set sequential value correction number of iterations")
             ("sequential-value-correction-restrict-bin-types,", po::value<bool>(), "")
             ("sequential-value-correction-scarce-item-types-profit-factor-exponent,", po::value<double>(), "")
+            ("sequential-value-correction-initial-profit-relative-space-factor,", po::value<double>(), "")
+            ("sequential-value-correction-minimum-fill-rate-spread,", po::value<double>(), "")
+            ("sequential-value-correction-maximum-number-of-iterations-without-improvement,", po::value<Counter>(), "")
             ("column-generation-subproblem-tree-search-queue-size,", po::value<NodeId>(), "set column generation subproblem queue size")
             ("dynamic-programming-subset-sum-maximum-size,", po::value<Counter>(), "set the maximum size of the dynamic programming of subset sum problems")
             ("dynamic-programming-knapsack-maximum-number-of-states,", po::value<Counter>(), "set the maximum number of states of the dynamic programming of knapsack problems")
             ("not-anytime-tree-search-queue-size,", po::value<Counter>(), "")
-            ("not-anytime-sequential-single-knapsack-subproblem-tree-search-queue-size,", po::value<Counter>(), "")
+            ("not-anytime-sequential-value-correction-subproblem-tree-search-queue-size,", po::value<Counter>(), "")
             ("not-anytime-sequential-value-correction-number-of-iterations,", po::value<Counter>(), "")
             ("not-anytime-dichotomic-search-subproblem-tree-search-queue-size,", po::value<Counter>(), "")
 
@@ -185,6 +188,8 @@ int main(int argc, char *argv[])
             instance_builder.set_knapsack_goal(vm["knapsack-goal"].as<Profit>());
         if (vm.count("variable-sized-bin-packing-goal"))
             instance_builder.set_variable_sized_bin_packing_goal(vm["variable-sized-bin-packing-goal"].as<Profit>());
+        if (vm.count("item-item-minimum-spacing"))
+            instance_builder.set_item_item_minimum_spacing(vm["item-item-minimum-spacing"].as<Length>());
 
         Instance instance = instance_builder.build();
 
@@ -202,8 +207,6 @@ int main(int argc, char *argv[])
             parameters.use_dual_feasible_functions = vm["use-dual-feasible-functions"].as<bool>();
         if (vm.count("use-tree-search"))
             parameters.use_tree_search = vm["use-tree-search"].as<bool>();
-        if (vm.count("use-sequential-single-knapsack"))
-            parameters.use_sequential_single_knapsack = vm["use-sequential-single-knapsack"].as<bool>();
         if (vm.count("use-sequential-value-correction"))
             parameters.use_sequential_value_correction = vm["use-sequential-value-correction"].as<bool>();
         if (vm.count("use-column-generation"))
@@ -213,12 +216,16 @@ int main(int argc, char *argv[])
         if (vm.count("use-milp-assignment"))
             parameters.use_milp_assignment = vm["use-milp-assignment"].as<bool>();
 
-        if (vm.count("sequential-value-correction-subproblem-tree-search-queue-size"))
-            parameters.sequential_value_correction_subproblem_tree_search_queue_size = vm["sequential-value-correction-subproblem-tree-search-queue-size"].as<NodeId>();
         if (vm.count("sequential-value-correction-restrict-bin-types"))
             parameters.sequential_value_correction_restrict_bin_types = vm["sequential-value-correction-restrict-bin-types"].as<bool>();
         if (vm.count("sequential-value-correction-scarce-item-types-profit-factor-exponent"))
             parameters.sequential_value_correction_scarce_item_types_profit_factor_exponent = vm["sequential-value-correction-scarce-item-types-profit-factor-exponent"].as<double>();
+        if (vm.count("sequential-value-correction-initial-profit-relative-space-factor"))
+            parameters.sequential_value_correction_initial_profit_relative_space_factor = vm["sequential-value-correction-initial-profit-relative-space-factor"].as<double>();
+        if (vm.count("sequential-value-correction-minimum-fill-rate-spread"))
+            parameters.sequential_value_correction_minimum_fill_rate_spread = vm["sequential-value-correction-minimum-fill-rate-spread"].as<double>();
+        if (vm.count("sequential-value-correction-maximum-number-of-iterations-without-improvement"))
+            parameters.sequential_value_correction_maximum_number_of_iterations_without_improvement = vm["sequential-value-correction-maximum-number-of-iterations-without-improvement"].as<Counter>();
         if (vm.count("column-generation-subproblem-tree-search-queue-size"))
             parameters.column_generation_subproblem_tree_search_queue_size = vm["column-generation-subproblem-tree-search-queue-size"].as<NodeId>();
         if (vm.count("dynamic-programming-subset-sum-maximum-size"))
@@ -227,8 +234,8 @@ int main(int argc, char *argv[])
             parameters.dynamic_programming_knapsack_maximum_number_of_states = vm["dynamic-programming-knapsack-maximum-number-of-states"].as<Counter>();
         if (vm.count("not-anytime-tree-search-queue-size"))
             parameters.not_anytime_tree_search_queue_size = vm["not-anytime-tree-search-queue-size"].as<Counter>();
-        if (vm.count("not-anytime-sequential-single-knapsack-subproblem-tree-search-queue-size"))
-            parameters.not_anytime_sequential_single_knapsack_subproblem_tree_search_queue_size = vm["not-anytime-sequential-single-knapsack-subproblem-tree-search-queue-size"].as<Counter>();
+        if (vm.count("not-anytime-sequential-value-correction-subproblem-tree-search-queue-size"))
+            parameters.not_anytime_sequential_value_correction_subproblem_tree_search_queue_size = vm["not-anytime-sequential-value-correction-subproblem-tree-search-queue-size"].as<Counter>();
         if (vm.count("not-anytime-sequential-value-correction-number-of-iterations"))
             parameters.not_anytime_sequential_value_correction_number_of_iterations = vm["not-anytime-sequential-value-correction-number-of-iterations"].as<Counter>();
         if (vm.count("not-anytime-dichotomic-search-subproblem-tree-search-queue-size"))

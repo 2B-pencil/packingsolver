@@ -1,6 +1,6 @@
 #include "packingsolver/onedimensional/instance_builder.hpp"
 #include "packingsolver/onedimensional/optimize.hpp"
-#include "onedimensional/solution_builder.hpp"
+#include "packingsolver/onedimensional/solution_builder.hpp"
 
 #include <gtest/gtest.h>
 #include <boost/filesystem.hpp>
@@ -39,7 +39,6 @@ TEST_P(OneDimensionalColumnGenerationTest, OneDimensionalColumnGeneration)
     optimize_parameters.optimization_mode = packingsolver::OptimizationMode::NotAnytimeSequential;
     optimize_parameters.use_column_generation = true;
     optimize_parameters.use_tree_search = false;
-    optimize_parameters.use_sequential_single_knapsack = false;
     optimize_parameters.use_sequential_value_correction = false;
     optimize_parameters.use_dichotomic_search = false;
     optimize_parameters.use_milp_assignment = false;
@@ -81,4 +80,13 @@ INSTANTIATE_TEST_SUITE_P(
                 fs::path("data") / "onedimensional" / "users" / "2024-04-21_bins.csv",
                 fs::path("data") / "onedimensional" / "users" / "2024-04-21_parameters.csv",
                 fs::path("data") / "onedimensional" / "users" / "2024-04-21_solution.csv",
+            }, {
+                // Variable-sized bin packing with leftovers: the pricing
+                // subproblems take the refunds of the leftovers into
+                // account, so that the bins other than the last one are
+                // filled as much as possible.
+                fs::path("data") / "onedimensional" / "users" / "2026-12-05_items.csv",
+                fs::path("data") / "onedimensional" / "users" / "2026-12-05_bins.csv",
+                fs::path("data") / "onedimensional" / "users" / "2026-12-05_parameters.csv",
+                fs::path("data") / "onedimensional" / "users" / "2026-12-05_solution.csv",
             }}));

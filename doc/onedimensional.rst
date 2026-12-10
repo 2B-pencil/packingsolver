@@ -22,8 +22,11 @@ Features:
   * Bin packing with leftovers
   * Variable-sized bin packing
   * Variable-sized bin packing with leftovers
+  * Variable-sized bin packing with cutting costs (a cost per pattern)
 
 * Nesting length between consecutive items
+
+* Minimum spacing between consecutive items (for example, the thickness of the cuts)
 
 * Maximum number of items in a bin containing an item of a given type
 
@@ -59,7 +62,7 @@ An instance is a JSON object with the following fields:
    * - Field
      - Description
    * - ``objective``
-     - **Mandatory**. One of ``knapsack``, ``bin-packing``, ``bin-packing-with-leftovers``, ``variable-sized-bin-packing``, ``variable-sized-bin-packing-with-leftovers``; see :ref:`objectives` and, for the leftovers, :ref:`leftovers-onedimensional`
+     - **Mandatory**. One of ``knapsack``, ``bin-packing``, ``bin-packing-with-leftovers``, ``variable-sized-bin-packing``, ``variable-sized-bin-packing-with-leftovers``, ``variable-sized-bin-packing-cutting-cost``; see :ref:`objectives` and, for the leftovers, :ref:`leftovers-onedimensional`
    * - ``bin_packing_goal``
      - For the ``bin-packing`` objective, the search stops as soon as a solution reaches this number of bins. Default: none
    * - ``knapsack_goal``
@@ -68,6 +71,8 @@ An instance is a JSON object with the following fields:
      - For the ``knapsack`` objective, the solutions whose profit is below this value are not useful: the search stops as soon as the bound proves that no solution reaches it. Default: none
    * - ``variable_sized_bin_packing_goal``
      - For the ``variable-sized-bin-packing`` objective, the search stops as soon as a solution reaches this cost. Default: none
+   * - ``item_item_minimum_spacing``
+     - See :ref:`onedimensional-item-item-minimum-spacing`. Default: ``0``
    * - ``bin_types``
      - **Mandatory**. The bin types (array)
    * - ``item_types``
@@ -88,7 +93,9 @@ A **bin type** has the following fields:
    * - ``copies_min``
      - The minimum number of copies of the bin type to use, for the variable-sized bin packing objective. Default: ``0``
    * - ``cost``
-     - The cost of a bin of this type, for the variable-sized bin packing objective. Default: the length of the bin
+     - The cost of a bin of this type, for the variable-sized bin packing objectives. Default: the length of the bin; **mandatory** for the ``variable-sized-bin-packing-cutting-cost`` objective
+   * - ``pattern_cost``
+     - The cost of each pattern cut from this bin type, for the ``variable-sized-bin-packing-cutting-cost`` objective (see :ref:`objectives`). Default: ``0``
    * - ``maximum_weight``
      - See :ref:`onedimensional-maximum-weight`. Default: no limit
    * - ``eligibility_ids``
@@ -107,7 +114,7 @@ An **item type** has the following fields:
    * - ``copies``
      - The number of copies of the item type. Default: ``1``; ``-1`` for an unlimited number of copies (knapsack objective only)
    * - ``copies_min``
-     - The minimum number of copies of the item type to pack, for the knapsack objective. Default: ``0``
+     - The minimum number of copies of the item type to pack, for the knapsack objective. For the ``variable-sized-bin-packing-cutting-cost`` objective, a value smaller than ``copies`` allows over-production: between ``copies_min`` and ``copies`` copies are cut. Default: ``0`` for the knapsack objective, ``copies`` otherwise
    * - ``profit``
      - The profit of an item of this type, for the knapsack objective. Default: the length of the item
    * - ``nesting_length``
@@ -126,7 +133,7 @@ In Python, the optional fields of the bin types and of the item types are keywor
 Certificate format
 ^^^^^^^^^^^^^^^^^^
 
-The solution is written (command-line option ``--certificate``, ``Solution.write``) as a CSV file with the columns ``TYPE``, ``ID``, ``COPIES``, ``BIN``, ``X``, ``LX``. Each line is:
+The solution is written (command-line option ``--certificate``, ``Solution.write``) and read back (``Solution.read``) as a CSV file with the columns ``TYPE``, ``ID``, ``COPIES``, ``BIN``, ``X``, ``LX``. Each line is:
 
 * a bin (``TYPE`` ``BIN``): ``ID`` is its bin type, ``COPIES`` the number of identical bins it stands for, ``BIN`` its index in the solution, and ``LX`` its length;
 * an item (``TYPE`` ``ITEM``): ``ID`` is its item type, ``BIN`` the index of its bin, ``X`` the position of its start in the bin, and ``LX`` its length.
@@ -146,7 +153,7 @@ To visualize a solution, open it in the `solution viewer <https://packingsolver.
 Nesting length
 --------------
 
-In some cases, when two items are placed consecutively in a bin, the second item nests in the first one, which reduces the length it occupies. This length difference is called the nesting length of the second item.
+In some cases, when two items are placed consecutively in a bin, the second item nests in the first one, which reduces the length it occupies. This length difference is called the nesting length of the second item. A negative nesting length adds a spacing before the item, which allows a spacing that depends on the item type. A spacing between all consecutive items is set with the :ref:`item-item minimum spacing <onedimensional-item-item-minimum-spacing>`.
 
 .. image:: img/onedimensional_nesting_length.jpeg
    :align: center
@@ -195,6 +202,56 @@ In the following example, 8 items of length 70 are packed in bins of length 500.
      - |oned_nesting_length_yes|
 
 .. example-tabs:: onedimensional/nesting_length_no onedimensional/nesting_length_yes
+
+.. _onedimensional-item-item-minimum-spacing:
+
+Item-item minimum spacing
+-------------------------
+
+The item-item minimum spacing is the minimum length between two consecutive items of a bin, for example the thickness of the cuts that separate them. There is no spacing between the items and the extremities of the bin, and the leftover of a bin starts right after its last item. An item packed after another one starts at the end of the previous item plus the spacing minus its own nesting length. Default: ``0``.
+
+.. tab-set::
+   :sync-group: interface
+
+   .. tab-item:: Online solver
+      :sync: web
+
+      Fill the **Minimum spacing between items** below the objective.
+
+   .. tab-item:: JSON
+      :sync: json
+
+      In the instance: ``"item_item_minimum_spacing": 5``.
+
+   .. tab-item:: Python
+      :sync: python
+
+      ``instance_builder.set_item_item_minimum_spacing(5)``
+
+   .. tab-item:: C++
+      :sync: cpp
+
+      ``instance_builder.set_item_item_minimum_spacing(5);``
+
+In the following example, 4 items of length 125 are packed in bins of length 500. Without spacing, they fill a single bin exactly. With an item-item minimum spacing of 5, the 3 spaces between them need a length of 15 more, so a second bin is needed.
+
+.. |oned_item_item_minimum_spacing_no| image:: img/onedimensional_item_item_minimum_spacing_no.png
+   :scale: 50%
+
+.. |oned_item_item_minimum_spacing_yes| image:: img/onedimensional_item_item_minimum_spacing_yes.png
+   :scale: 50%
+
+.. list-table::
+   :widths: 1 1
+   :header-rows: 1
+   :align: center
+
+   * - Without spacing
+     - With spacing
+   * - |oned_item_item_minimum_spacing_no|
+     - |oned_item_item_minimum_spacing_yes|
+
+.. example-tabs:: onedimensional/item_item_minimum_spacing_no onedimensional/item_item_minimum_spacing_yes
 
 .. _onedimensional-maximum-stackability:
 

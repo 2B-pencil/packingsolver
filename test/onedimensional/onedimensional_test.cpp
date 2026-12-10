@@ -1,6 +1,7 @@
 #include "packingsolver/onedimensional/instance_builder.hpp"
 #include "packingsolver/onedimensional/optimize.hpp"
-#include "onedimensional/solution_builder.hpp"
+#include "packingsolver/onedimensional/post_process.hpp"
+#include "packingsolver/onedimensional/solution_builder.hpp"
 
 #include <gtest/gtest.h>
 #include <boost/filesystem.hpp>
@@ -324,6 +325,11 @@ TEST_P(OneDimensionalOptimizeTest, OneDimensionalOptimize)
                     solution.profit(),
                     output.knapsack_bound));
         break;
+    case packingsolver::Objective::KnapsackWithLeftovers:
+        EXPECT_FALSE(packingsolver::strictly_greater_profit(
+                    solution.profit_with_leftovers(),
+                    output.knapsack_bound));
+        break;
     default:
         break;
     }
@@ -363,6 +369,36 @@ INSTANTIATE_TEST_SUITE_P(
                 fs::path("data") / "onedimensional" / "tests" / "knapsack_subset_sum" / "parameters.csv",
                 fs::path("data") / "onedimensional" / "tests" / "knapsack_subset_sum" / "solution.csv",
                 8,
+            }, {
+                // 3 items of length 3 and an item-item minimum spacing of 1:
+                // the 3 items need a length of 11, so they don't fit in a
+                // single bin of length 10.
+                fs::path("data") / "onedimensional" / "tests" / "bin_packing_item_item_minimum_spacing" / "items.csv",
+                fs::path("data") / "onedimensional" / "tests" / "bin_packing_item_item_minimum_spacing" / "bins.csv",
+                fs::path("data") / "onedimensional" / "tests" / "bin_packing_item_item_minimum_spacing" / "parameters.csv",
+                fs::path("data") / "onedimensional" / "tests" / "bin_packing_item_item_minimum_spacing" / "solution.csv",
+            }, {
+                // 3 items of length 3 with a nesting length of 1 and an
+                // item-item minimum spacing of 1: the nesting length
+                // compensates the spacing, so the 3 items fit in a single
+                // bin of length 9.
+                fs::path("data") / "onedimensional" / "tests" / "bin_packing_item_item_minimum_spacing_nesting" / "items.csv",
+                fs::path("data") / "onedimensional" / "tests" / "bin_packing_item_item_minimum_spacing_nesting" / "bins.csv",
+                fs::path("data") / "onedimensional" / "tests" / "bin_packing_item_item_minimum_spacing_nesting" / "parameters.csv",
+                fs::path("data") / "onedimensional" / "tests" / "bin_packing_item_item_minimum_spacing_nesting" / "solution.csv",
+            }, {
+                // A bin of length 10 and cost 10, items of length 4 and 5
+                // (profit equal to the length) and an item-item minimum
+                // spacing of 2: the two items don't fit together. Alone, the
+                // item of length 4 is worth 4 + 6^2 / 10 = 7.6 and the item
+                // of length 5 is worth 5 + 5^2 / 10 = 7.5. The bound is
+                // computed on the instance without spacing, whose bins are
+                // longer: it is only valid if the leftovers are refunded at
+                // the price per unit of length of the original bins.
+                fs::path("data") / "onedimensional" / "tests" / "knapsack_with_leftovers_item_item_minimum_spacing" / "items.csv",
+                fs::path("data") / "onedimensional" / "tests" / "knapsack_with_leftovers_item_item_minimum_spacing" / "bins.csv",
+                fs::path("data") / "onedimensional" / "tests" / "knapsack_with_leftovers_item_item_minimum_spacing" / "parameters.csv",
+                fs::path("data") / "onedimensional" / "tests" / "knapsack_with_leftovers_item_item_minimum_spacing" / "solution.csv",
             }}));
 
 TEST(OneDimensional, ItemTypeLengthMustBePositive)
@@ -417,6 +453,39 @@ TEST(OneDimensional, UnlimitedItemCopiesInvalid)
         instance_builder.set_item_type_copies(item_type_id, -1);
         EXPECT_THROW(instance_builder.build(), std::invalid_argument);
     }
+}
+
+TEST(OneDimensional, ItemItemMinimumSpacingMustBeNonNegative)
+{
+    InstanceBuilder instance_builder;
+    EXPECT_THROW(instance_builder.set_item_item_minimum_spacing(-1), std::invalid_argument);
+}
+
+TEST(OneDimensional, ItemItemMinimumSpacing)
+{
+    // 3 items of length 70 with a nesting length of 10 and an item-item
+    // minimum spacing of 15, in a bin of length 500: they start at 0, 75 and
+    // 150, and end at 220.
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::BinPacking);
+    instance_builder.set_item_item_minimum_spacing(15);
+    instance_builder.add_bin_type(500);
+    packingsolver::ItemTypeId item_type_id = instance_builder.add_item_type(70);
+    instance_builder.set_item_type_nesting_length(item_type_id, 10);
+    instance_builder.set_item_type_copies(item_type_id, 3);
+    const Instance instance = instance_builder.build();
+    SolutionBuilder solution_builder(instance);
+    solution_builder.add_bin(0, 1);
+    for (int i = 0; i < 3; ++i)
+        solution_builder.add_item(0, item_type_id);
+    const Solution solution = solution_builder.build();
+    EXPECT_EQ(solution.bin(0).items[0].start, 0);
+    EXPECT_EQ(solution.bin(0).items[1].start, 75);
+    EXPECT_EQ(solution.bin(0).items[2].start, 150);
+    EXPECT_EQ(solution.bin(0).end, 220);
+    EXPECT_EQ(solution.item_length(), 210);
+    EXPECT_EQ(solution.item_nested_length(), 220);
+    EXPECT_EQ(solution.length(), 220);
 }
 
 TEST(OneDimensional, ItemNestedLength)
@@ -521,6 +590,262 @@ TEST(OneDimensional, VariableSizedBinPackingWithLeftoversNesting)
     EXPECT_EQ(solution.bin(0).leftover_value, 310 * 310);
     // 500 - 500 / 500 * 310^2 / 500.
     EXPECT_DOUBLE_EQ(solution.net_cost(), 500 - 310.0 * 310.0 / 500);
+}
+
+TEST(OneDimensional, VariableSizedBinPackingCuttingCostExplicitCost)
+{
+    // The cost of every bin type must be set explicitly.
+    {
+        InstanceBuilder instance_builder;
+        instance_builder.set_objective(packingsolver::Objective::VariableSizedBinPackingCuttingCost);
+        instance_builder.add_bin_type(10);
+        instance_builder.add_item_type(5);
+        EXPECT_THROW(instance_builder.build(), std::invalid_argument);
+    }
+    {
+        InstanceBuilder instance_builder;
+        instance_builder.set_objective(packingsolver::Objective::VariableSizedBinPackingCuttingCost);
+        packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(10);
+        instance_builder.set_bin_type_cost(bin_type_id, 10);
+        // Resetting the costs to the lengths makes them implicit again.
+        instance_builder.set_bin_types_unweighted();
+        instance_builder.add_item_type(5);
+        EXPECT_THROW(instance_builder.build(), std::invalid_argument);
+    }
+    {
+        InstanceBuilder instance_builder;
+        instance_builder.set_objective(packingsolver::Objective::VariableSizedBinPackingCuttingCost);
+        packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(10);
+        instance_builder.set_bin_type_cost(bin_type_id, 10);
+        instance_builder.set_bin_type_pattern_cost(bin_type_id, 3);
+        instance_builder.add_item_type(5);
+        const Instance instance = instance_builder.build();
+        EXPECT_TRUE(instance.bin_type(bin_type_id).has_explicit_cost);
+        EXPECT_EQ(instance.bin_type(bin_type_id).pattern_cost, 3);
+    }
+    // Not required for the other objectives.
+    {
+        InstanceBuilder instance_builder;
+        instance_builder.set_objective(packingsolver::Objective::VariableSizedBinPacking);
+        packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(10);
+        instance_builder.add_item_type(5);
+        const Instance instance = instance_builder.build();
+        EXPECT_FALSE(instance.bin_type(bin_type_id).has_explicit_cost);
+    }
+}
+
+TEST(OneDimensional, VariableSizedBinPackingCuttingCostPatterns)
+{
+    // Bins of length 10, of cost 10 and pattern cost 3, and 2 copies of two
+    // item types of length 5.
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::VariableSizedBinPackingCuttingCost);
+    packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(10);
+    instance_builder.set_bin_type_cost(bin_type_id, 10);
+    instance_builder.set_bin_type_pattern_cost(bin_type_id, 3);
+    instance_builder.set_bin_type_copies(bin_type_id, 3);
+    packingsolver::ItemTypeId item_type_a = instance_builder.add_item_type(5);
+    instance_builder.set_item_type_copies(item_type_a, 2);
+    packingsolver::ItemTypeId item_type_b = instance_builder.add_item_type(5);
+    instance_builder.set_item_type_copies(item_type_b, 2);
+    const Instance instance = instance_builder.build();
+
+    // Two copies of a bin {a, b}: a single pattern.
+    SolutionBuilder mixed_solution_builder(instance);
+    mixed_solution_builder.add_bin(bin_type_id, 2);
+    mixed_solution_builder.add_item(0, item_type_a);
+    mixed_solution_builder.add_item(0, item_type_b);
+    const Solution mixed_solution = mixed_solution_builder.build();
+    ASSERT_TRUE(mixed_solution.feasible());
+    EXPECT_EQ(mixed_solution.number_of_bins(), 2);
+    EXPECT_EQ(mixed_solution.number_of_different_bins(), 1);
+    EXPECT_DOUBLE_EQ(mixed_solution.pattern_cost(), 3);
+    EXPECT_DOUBLE_EQ(mixed_solution.cutting_cost(), 2 * 10 + 3);
+
+    // The same bins stored separately: each different bin is a pattern, even
+    // if they are identical.
+    SolutionBuilder separate_solution_builder(instance);
+    separate_solution_builder.add_bin(bin_type_id, 1);
+    separate_solution_builder.add_item(0, item_type_a);
+    separate_solution_builder.add_item(0, item_type_b);
+    separate_solution_builder.add_bin(bin_type_id, 1);
+    separate_solution_builder.add_item(1, item_type_a);
+    separate_solution_builder.add_item(1, item_type_b);
+    const Solution separate_solution = separate_solution_builder.build();
+    ASSERT_TRUE(separate_solution.feasible());
+    EXPECT_EQ(separate_solution.number_of_different_bins(), 2);
+    EXPECT_DOUBLE_EQ(separate_solution.cutting_cost(), 2 * 10 + 2 * 3);
+
+    // Two bins {a, a} and {b, b}: two patterns.
+    SolutionBuilder split_solution_builder(instance);
+    split_solution_builder.add_bin(bin_type_id, 1);
+    split_solution_builder.add_item(0, item_type_a);
+    split_solution_builder.add_item(0, item_type_a);
+    split_solution_builder.add_bin(bin_type_id, 1);
+    split_solution_builder.add_item(1, item_type_b);
+    split_solution_builder.add_item(1, item_type_b);
+    const Solution split_solution = split_solution_builder.build();
+    ASSERT_TRUE(split_solution.feasible());
+    EXPECT_EQ(split_solution.number_of_different_bins(), 2);
+    EXPECT_DOUBLE_EQ(split_solution.cutting_cost(), 2 * 10 + 2 * 3);
+
+    // Same cost of the bins: the solution with fewer patterns is better.
+    EXPECT_TRUE(split_solution < mixed_solution);
+    EXPECT_FALSE(mixed_solution < split_solution);
+    EXPECT_TRUE(separate_solution < mixed_solution);
+
+    // The algorithms of the 'VariableSizedBinPacking' objective use 2 bins;
+    // the identical bins of their solutions are grouped, and each different
+    // bin is charged a pattern. The bound is the cost of 2 bins plus a
+    // pattern.
+    OptimizeParameters parameters;
+    parameters.optimization_mode = packingsolver::OptimizationMode::NotAnytimeSequential;
+    const Output output = optimize(instance, parameters);
+    const Solution& solution = output.solution_pool.best();
+    ASSERT_TRUE(solution.feasible());
+    EXPECT_EQ(solution.number_of_bins(), 2);
+    EXPECT_DOUBLE_EQ(
+            solution.cutting_cost(),
+            2 * 10 + 3 * solution.number_of_different_bins());
+    EXPECT_DOUBLE_EQ(output.cutting_cost_bound, 2 * 10 + 3);
+}
+
+Instance build_over_production_instance()
+{
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::VariableSizedBinPackingCuttingCost);
+    packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(10);
+    instance_builder.set_bin_type_cost(bin_type_id, 1);
+    instance_builder.set_bin_type_pattern_cost(bin_type_id, 10);
+    instance_builder.set_bin_type_copies(bin_type_id, -1);
+    packingsolver::ItemTypeId item_type_a = instance_builder.add_item_type(4);
+    instance_builder.set_item_type_copies(item_type_a, 3);
+    instance_builder.set_item_type_copies_min(item_type_a, 2);
+    packingsolver::ItemTypeId item_type_b = instance_builder.add_item_type(6);
+    instance_builder.set_item_type_copies(item_type_b, 2);
+    return instance_builder.build();
+}
+
+TEST(OneDimensional, VariableSizedBinPackingCuttingCostOverProduction)
+{
+    // Between 2 and 3 copies of an item type of length 4 and 2 copies of an
+    // item type of length 6, in bins of length 10: with 2 copies of the
+    // first item type, two bins {4, 6}, a single pattern; with 3 copies, a
+    // third bin would be needed.
+    const Instance instance = build_over_production_instance();
+
+    // The automatic selection runs the column generation.
+    OptimizeParameters parameters;
+    parameters.optimization_mode = packingsolver::OptimizationMode::NotAnytimeSequential;
+    const Output output = optimize(instance, parameters);
+    const Solution& solution = output.solution_pool.best();
+    ASSERT_TRUE(solution.feasible());
+    EXPECT_EQ(solution.number_of_bins(), 2);
+    EXPECT_EQ(solution.number_of_different_bins(), 1);
+    EXPECT_EQ(solution.item_copies(0), 2);
+    EXPECT_DOUBLE_EQ(solution.cutting_cost(), 2 + 10);
+    EXPECT_DOUBLE_EQ(output.cutting_cost_bound, 2 + 10);
+    EXPECT_TRUE(output.is_proven_optimal());
+}
+
+TEST(OneDimensional, VariableSizedBinPackingCuttingCostOverProductionOtherObjective)
+{
+    // Over-production is only allowed for the
+    // 'VariableSizedBinPackingCuttingCost' objective (and the knapsack).
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::VariableSizedBinPacking);
+    packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(10);
+    instance_builder.set_bin_type_cost(bin_type_id, 1);
+    packingsolver::ItemTypeId item_type_id = instance_builder.add_item_type(4);
+    instance_builder.set_item_type_copies(item_type_id, 3);
+    instance_builder.set_item_type_copies_min(item_type_id, 2);
+    EXPECT_THROW(instance_builder.build(), std::invalid_argument);
+}
+
+TEST(OneDimensional, GroupIdenticalBinsItemsOrder)
+{
+    // Two bins with the same items in a different order: they are given the
+    // order of the first one, then grouped.
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(packingsolver::Objective::VariableSizedBinPackingCuttingCost);
+    packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(10);
+    instance_builder.set_bin_type_cost(bin_type_id, 10);
+    instance_builder.set_bin_type_pattern_cost(bin_type_id, 3);
+    instance_builder.set_bin_type_copies(bin_type_id, 3);
+    packingsolver::ItemTypeId item_type_a = instance_builder.add_item_type(4);
+    instance_builder.set_item_type_copies(item_type_a, 3);
+    packingsolver::ItemTypeId item_type_b = instance_builder.add_item_type(6);
+    instance_builder.set_item_type_copies(item_type_b, 3);
+    const Instance instance = instance_builder.build();
+
+    SolutionBuilder solution_builder(instance);
+    solution_builder.add_bin(bin_type_id, 1);
+    solution_builder.add_item(0, item_type_b);
+    solution_builder.add_item(0, item_type_a);
+    solution_builder.add_bin(bin_type_id, 1);
+    solution_builder.add_item(1, item_type_a);
+    solution_builder.add_item(1, item_type_b);
+    solution_builder.add_bin(bin_type_id, 1);
+    solution_builder.add_item(2, item_type_b);
+    solution_builder.add_item(2, item_type_a);
+    const Solution solution = solution_builder.build();
+    ASSERT_TRUE(solution.feasible());
+    EXPECT_EQ(solution.number_of_different_bins(), 3);
+
+    const Solution unified_solution = unify_items_order(solution);
+    ASSERT_TRUE(unified_solution.feasible());
+    EXPECT_EQ(unified_solution.number_of_different_bins(), 3);
+    for (packingsolver::BinPos bin_pos = 0; bin_pos < 3; ++bin_pos)
+        EXPECT_EQ(unified_solution.bin(bin_pos).items, solution.bin(0).items);
+
+    const Solution grouped_solution = group_identical_bins(solution).solution_pool.best();
+    ASSERT_TRUE(grouped_solution.feasible());
+    EXPECT_EQ(grouped_solution.number_of_bins(), 3);
+    EXPECT_EQ(grouped_solution.number_of_different_bins(), 1);
+    EXPECT_EQ(grouped_solution.bin(0).copies, 3);
+    EXPECT_DOUBLE_EQ(grouped_solution.cutting_cost(), 3 * 10 + 3);
+}
+
+TEST(OneDimensional, UnifyItemsOrderFeasibilityCallback)
+{
+    // The feasibility callback requires a bin starting with an item of type
+    // 'a': giving the order of the first bin, starting with 'b', to the
+    // second one would make the solution infeasible, so it is kept unchanged.
+    InstanceBuilder instance_builder;
+    packingsolver::BinTypeId bin_type_id = instance_builder.add_bin_type(10);
+    instance_builder.set_bin_type_copies(bin_type_id, 2);
+    packingsolver::ItemTypeId item_type_a = instance_builder.add_item_type(4);
+    instance_builder.set_item_type_copies(item_type_a, 2);
+    packingsolver::ItemTypeId item_type_b = instance_builder.add_item_type(6);
+    instance_builder.set_item_type_copies(item_type_b, 2);
+    instance_builder.set_feasibility_callback(
+            [item_type_a](const Solution& solution)
+            {
+                packingsolver::FeasibilityCallbackResult result;
+                result.feasible = false;
+                for (packingsolver::BinPos bin_pos = 0; bin_pos < solution.number_of_different_bins(); ++bin_pos) {
+                    const SolutionBin& bin = solution.bin(bin_pos);
+                    if (!bin.items.empty() && bin.items.front().item_type_id == item_type_a)
+                        result.feasible = true;
+                }
+                return result;
+            });
+    const Instance instance = instance_builder.build();
+
+    SolutionBuilder solution_builder(instance);
+    solution_builder.add_bin(bin_type_id, 1);
+    solution_builder.add_item(0, item_type_b);
+    solution_builder.add_item(0, item_type_a);
+    solution_builder.add_bin(bin_type_id, 1);
+    solution_builder.add_item(1, item_type_a);
+    solution_builder.add_item(1, item_type_b);
+    const Solution solution = solution_builder.build();
+    ASSERT_TRUE(solution.feasible());
+
+    const Solution unified_solution = unify_items_order(solution);
+    ASSERT_TRUE(unified_solution.feasible());
+    EXPECT_EQ(unified_solution.bin(0).items, solution.bin(0).items);
+    EXPECT_EQ(unified_solution.bin(1).items, solution.bin(1).items);
 }
 
 TEST(Onedimensional, InstanceBuilderCropBinType)

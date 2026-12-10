@@ -317,7 +317,11 @@ std::vector<std::shared_ptr<const Column>> solution_to_columns(
         Solution extra_solution(instance);
         extra_solution.append_bin(solution, bin_pos, 1);
         Column column;
-        if (is_variable_sized_bin_packing(instance.objective())
+        if (instance.objective() == Objective::VariableSizedBinPackingWithLeftovers) {
+            // See 'ColumnGenerationPricingSolver::solve_pricing''s own
+            // identical branch.
+            column.objective_coefficient = extra_solution.net_cost() / multiplier_cost;
+        } else if (is_variable_sized_bin_packing(instance.objective())
                 || instance.objective() == Objective::BinPacking) {
             column.objective_coefficient = extra_solution.cost() / multiplier_cost;
         } else if (instance.objective() == Objective::Feasibility) {
@@ -676,6 +680,14 @@ PricingOutput ColumnGenerationPricingSolver<Instance, InstanceBuilder, Solution,
         // pricing solver can stop as soon as it finds one (with a small
         // margin, so that the column is not discarded because of rounding
         // errors).
+        //
+        // The knapsack cutoff: the columns below this same profit have a
+        // non-negative reduced cost, so they are not useful (with a small
+        // margin, so that a useful column is not cut because of rounding
+        // errors). The pricing solvers can prune the parts of their search
+        // which can't reach it. The duals are the actual duals of the master
+        // problem (the dual smoothing of 'columngenerationsolver' is not
+        // used), so no column below the cutoff is useful.
         {
             Profit threshold = std::numeric_limits<Profit>::infinity();
             if (is_variable_sized_bin_packing(instance_.objective())
@@ -702,11 +714,9 @@ PricingOutput ColumnGenerationPricingSolver<Instance, InstanceBuilder, Solution,
             // column above it can prevent the node from being cut. The
             // bound returned by a dual pricing call stopped early is still
             // valid.
-            //
-            // The other pricing calls have no cutoff: they may use smoothed
-            // duals, at which a column below the goal may still have a
-            // negative reduced cost at the actual duals.
             Profit cutoff = -std::numeric_limits<Profit>::infinity();
+            if (std::isfinite(threshold))
+                cutoff = threshold - 1e-6 * (std::max)(1.0, std::abs(threshold));
             if (std::isfinite(overcost_goal) && maximum_number_of_bins > 0) {
                 Profit overcost_target = -std::numeric_limits<Profit>::infinity();
                 if (is_variable_sized_bin_packing(instance_.objective())
@@ -722,7 +732,7 @@ PricingOutput ColumnGenerationPricingSolver<Instance, InstanceBuilder, Solution,
                 }
                 overcost_target -= 1e-6 * (std::max)(1.0, std::abs(overcost_target));
                 goal = (std::max)(goal, overcost_target);
-                cutoff = overcost_target;
+                cutoff = (std::max)(cutoff, overcost_target);
             }
 
             if (use_pricing_knapsack_goal_)
@@ -791,7 +801,19 @@ PricingOutput ColumnGenerationPricingSolver<Instance, InstanceBuilder, Solution,
                     kp2vbpp);
             column.extra = std::shared_ptr<void>(new Solution(extra_solution));
 
-            if (is_variable_sized_bin_packing(instance_.objective())
+            if (instance_.objective() == Objective::VariableSizedBinPackingWithLeftovers) {
+                // The net cost of a bin only depends on its own leftover:
+                // the master problem minimizes the net cost of the solution.
+                // The reduced cost of a column is then the cost of its bin
+                // minus the refund of its leftover minus the profit of its
+                // items, so an exact pricing maximizes the profit of the
+                // items plus the refund of the leftover ('KnapsackWithLeftovers'
+                // objective, used by the pricing function of the
+                // onedimensional problem type). With a pricing function
+                // solving the 'Knapsack' objective, columns of negative
+                // reduced cost may be missed.
+                column.objective_coefficient = extra_solution.net_cost() / multiplier_cost;
+            } else if (is_variable_sized_bin_packing(instance_.objective())
                     || instance_.objective() == Objective::BinPacking) {
                 column.objective_coefficient = extra_solution.cost() / multiplier_cost;
             } else if (instance_.objective() == Objective::Feasibility) {
@@ -1779,7 +1801,7 @@ Output column_generation(
     cgslds_parameters.rounding_heuristic = parameters.rounding_heuristic;
     if (parameters.optimization_mode != OptimizationMode::Anytime
             && parameters.optimization_mode != OptimizationMode::Exact)
-        cgslds_parameters.automatic_stop = true;
+        cgslds_parameters.automatic_stop_factor = 4;
     cgslds_parameters.new_solution_callback = [&instance, &algorithm_formatter](
             const columngenerationsolver::Output& cgs_output)
     {
@@ -1823,6 +1845,19 @@ Output column_generation(
             (cgslds_output.bound == std::numeric_limits<double>::infinity());
         if (bound_proves_infeasible) {
             algorithm_formatter.update_is_proven_infeasible();
+        } else if (instance.objective() == Objective::VariableSizedBinPackingCuttingCost) {
+            // The bound on the cost of the bins gives a bound on the cutting
+            // cost.
+            double multiplier_cost = largest_power_of_two_lesser_or_equal(instance.largest_bin_cost());
+            algorithm_formatter.update_cutting_cost_bound(
+                    variable_sized_bin_packing_cutting_cost_bound(
+                        instance,
+                        cgslds_output.bound * multiplier_cost));
+        } else if (instance.objective() == Objective::VariableSizedBinPackingWithLeftovers) {
+            // The columns are valued by their net cost (see
+            // 'ColumnGenerationPricingSolver::solve_pricing'): the bound is
+            // not a bound on the cost, and there is no bound on the net
+            // cost in the outputs.
         } else if (is_variable_sized_bin_packing(instance.objective())) {
             double multiplier_cost = largest_power_of_two_lesser_or_equal(instance.largest_bin_cost());
             algorithm_formatter.update_variable_sized_bin_packing_bound(

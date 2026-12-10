@@ -1,6 +1,6 @@
 #include "packingsolver/onedimensional/instance_builder.hpp"
 #include "packingsolver/onedimensional/optimize.hpp"
-#include "onedimensional/solution_builder.hpp"
+#include "packingsolver/onedimensional/solution_builder.hpp"
 #include "onedimensional/tree_search.hpp"
 
 #include <gtest/gtest.h>
@@ -51,7 +51,6 @@ TEST_P(OneDimensionalTreeSearchTest, OneDimensionalTreeSearch)
 
     OptimizeParameters optimize_parameters;
     optimize_parameters.use_tree_search = true;
-    optimize_parameters.use_sequential_single_knapsack = false;
     optimize_parameters.use_sequential_value_correction = false;
     optimize_parameters.use_dichotomic_search = false;
     optimize_parameters.use_column_generation = false;

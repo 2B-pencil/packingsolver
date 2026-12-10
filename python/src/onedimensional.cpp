@@ -2,6 +2,7 @@
 
 #include "packingsolver/onedimensional/instance_builder.hpp"
 #include "packingsolver/onedimensional/optimize.hpp"
+#include "packingsolver/onedimensional/solution_builder.hpp"
 
 using namespace packingsolver;
 using namespace packingsolver::python;
@@ -39,6 +40,8 @@ void bind_onedimensional(nb::module_& m)
     nb::class_<BinType>(m, "BinType")
         .def_ro("length", &BinType::length)
         .def_ro("cost", &BinType::cost)
+        .def_ro("has_explicit_cost", &BinType::has_explicit_cost)
+        .def_ro("pattern_cost", &BinType::pattern_cost)
         .def_ro("copies", &BinType::copies)
         .def_ro("copies_min", &BinType::copies_min)
         .def_ro("maximum_weight", &BinType::maximum_weight)
@@ -72,6 +75,7 @@ void bind_onedimensional(nb::module_& m)
                 nb::arg("bin_pos"))
         .def("largest_bin_cost", &Instance::largest_bin_cost)
         .def("weight_tolerance", &Instance::weight_tolerance)
+        .def("item_item_minimum_spacing", &Instance::item_item_minimum_spacing)
         .def("number_of_item_types", &Instance::number_of_item_types)
         .def("item_type",
                 [](const Instance& instance, ItemTypeId item_type_id) -> const ItemType& {
@@ -123,12 +127,14 @@ void bind_onedimensional(nb::module_& m)
         .def("read_bin_types", &InstanceBuilder::read_bin_types, nb::arg("bins_path"))
         .def("read_item_types", &InstanceBuilder::read_item_types, nb::arg("items_path"))
         .def("set_weight_tolerance", &InstanceBuilder::set_weight_tolerance, nb::arg("weight_tolerance"))
+        .def("set_item_item_minimum_spacing", &InstanceBuilder::set_item_item_minimum_spacing, nb::arg("item_item_minimum_spacing"))
         // Bin types.
         .def("add_bin_type",
                 [](
                     InstanceBuilder& instance_builder,
                     Length length,
                     std::optional<Profit> cost,
+                    std::optional<Profit> pattern_cost,
                     std::optional<Weight> maximum_weight,
                     std::optional<std::vector<EligibilityId>> eligibility_ids,
                     std::optional<BinPos> copies,
@@ -137,6 +143,8 @@ void bind_onedimensional(nb::module_& m)
                     BinTypeId bin_type_id = instance_builder.add_bin_type(length);
                     if (cost.has_value())
                         instance_builder.set_bin_type_cost(bin_type_id, *cost);
+                    if (pattern_cost.has_value())
+                        instance_builder.set_bin_type_pattern_cost(bin_type_id, *pattern_cost);
                     if (maximum_weight.has_value())
                         instance_builder.set_bin_type_maximum_weight(bin_type_id, *maximum_weight);
                     if (eligibility_ids.has_value())
@@ -151,6 +159,7 @@ void bind_onedimensional(nb::module_& m)
                 nb::arg("length"),
                 nb::kw_only(),
                 nb::arg("cost") = nb::none(),
+                nb::arg("pattern_cost") = nb::none(),
                 nb::arg("maximum_weight") = nb::none(),
                 nb::arg("eligibility_ids") = nb::none(),
                 nb::arg("copies") = nb::none(),
@@ -158,6 +167,8 @@ void bind_onedimensional(nb::module_& m)
                 "Add a bin type and return its id.\n\n"
                 "Keyword arguments (left to their default when omitted):\n"
                 "- cost: the cost of the bin type.\n"
+                "- pattern_cost: the cost of each distinct pattern cut from the bin type\n"
+                "  ('VariableSizedBinPackingCuttingCost' objective).\n"
                 "- maximum_weight: the maximum weight of the bin type.\n"
                 "- eligibility_ids: a list of eligibility ids added to the bin type.\n"
                 "- copies: the number of copies of the bin type.\n"
@@ -256,6 +267,14 @@ void bind_onedimensional(nb::module_& m)
         .def_ro("leftover_value", &SolutionBin::leftover_value);
 
     nb::class_<Solution>(m, "Solution")
+        .def_static("read", &solution_read_path<SolutionBuilder, Instance>,
+                nb::arg("instance"), nb::arg("certificate_path"),
+                nb::keep_alive<0, 1>(),
+                "Read a solution of 'instance' from a certificate file (the format 'Solution.write' writes).")
+        .def_static("read", &solution_read_stream<SolutionBuilder, Instance>,
+                nb::arg("instance"), nb::arg("stream"),
+                nb::keep_alive<0, 1>(),
+                "Read a solution of 'instance' from a certificate text stream (e.g. 'io.StringIO').")
         .def("feasible", &Solution::feasible)
         .def("callback_feasible", &Solution::callback_feasible)
         .def("capacity_feasible", &Solution::capacity_feasible)
@@ -284,6 +303,8 @@ void bind_onedimensional(nb::module_& m)
                 nb::arg("bin_type_id"))
         .def("cost", &Solution::cost)
         .def("net_cost", &Solution::net_cost)
+        .def("pattern_cost", &Solution::pattern_cost)
+        .def("cutting_cost", &Solution::cutting_cost)
         .def("number_of_items", &Solution::number_of_items)
         .def("item_copies",
                 [](const Solution& solution, ItemTypeId item_type_id) {
@@ -331,7 +352,6 @@ void bind_onedimensional(nb::module_& m)
         .def_rw("linear_programming_solver_name", &OptimizeParameters::linear_programming_solver_name)
         .def_rw("use_dual_feasible_functions", &OptimizeParameters::use_dual_feasible_functions)
         .def_rw("use_tree_search", &OptimizeParameters::use_tree_search)
-        .def_rw("use_sequential_single_knapsack", &OptimizeParameters::use_sequential_single_knapsack)
         .def_rw("use_sequential_value_correction", &OptimizeParameters::use_sequential_value_correction)
         .def_rw("use_dichotomic_search", &OptimizeParameters::use_dichotomic_search)
         .def_rw("use_column_generation", &OptimizeParameters::use_column_generation)
@@ -339,12 +359,14 @@ void bind_onedimensional(nb::module_& m)
         .def_rw("tree_search_guides", &OptimizeParameters::tree_search_guides)
         .def_rw("many_items_in_bins_threshold", &OptimizeParameters::many_items_in_bins_threshold)
         .def_rw("many_item_type_copies_factor", &OptimizeParameters::many_item_type_copies_factor)
-        .def_rw("sequential_value_correction_subproblem_tree_search_queue_size", &OptimizeParameters::sequential_value_correction_subproblem_tree_search_queue_size)
         .def_rw("sequential_value_correction_restrict_bin_types", &OptimizeParameters::sequential_value_correction_restrict_bin_types)
         .def_rw("sequential_value_correction_scarce_item_types_profit_factor_exponent", &OptimizeParameters::sequential_value_correction_scarce_item_types_profit_factor_exponent)
+        .def_rw("sequential_value_correction_initial_profit_relative_space_factor", &OptimizeParameters::sequential_value_correction_initial_profit_relative_space_factor)
+        .def_rw("sequential_value_correction_minimum_fill_rate_spread", &OptimizeParameters::sequential_value_correction_minimum_fill_rate_spread)
+        .def_rw("sequential_value_correction_maximum_number_of_iterations_without_improvement", &OptimizeParameters::sequential_value_correction_maximum_number_of_iterations_without_improvement)
         .def_rw("column_generation_subproblem_tree_search_queue_size", &OptimizeParameters::column_generation_subproblem_tree_search_queue_size)
         .def_rw("not_anytime_tree_search_queue_size", &OptimizeParameters::not_anytime_tree_search_queue_size)
-        .def_rw("not_anytime_sequential_single_knapsack_subproblem_tree_search_queue_size", &OptimizeParameters::not_anytime_sequential_single_knapsack_subproblem_tree_search_queue_size)
+        .def_rw("not_anytime_sequential_value_correction_subproblem_tree_search_queue_size", &OptimizeParameters::not_anytime_sequential_value_correction_subproblem_tree_search_queue_size)
         .def_rw("not_anytime_sequential_value_correction_number_of_iterations", &OptimizeParameters::not_anytime_sequential_value_correction_number_of_iterations)
         .def_rw("not_anytime_dichotomic_search_subproblem_tree_search_queue_size", &OptimizeParameters::not_anytime_dichotomic_search_subproblem_tree_search_queue_size)
         .def_rw("reduction_parameters", &OptimizeParameters::reduction_parameters);
@@ -353,6 +375,7 @@ void bind_onedimensional(nb::module_& m)
     def_output_field(output, "knapsack_bound", &onedimensional::Output::knapsack_bound);
     def_output_field(output, "bin_packing_bound", &onedimensional::Output::bin_packing_bound);
     def_output_field(output, "variable_sized_bin_packing_bound", &onedimensional::Output::variable_sized_bin_packing_bound);
+    def_output_field(output, "cutting_cost_bound", &onedimensional::Output::cutting_cost_bound);
     def_output_field(output, "is_proven_infeasible", &onedimensional::Output::is_proven_infeasible);
 
     m.def("optimize",

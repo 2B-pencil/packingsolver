@@ -172,6 +172,33 @@ public:
      */
     inline Profit net_cost() const { return net_cost_; }
 
+    /**
+     * Get the profit of the solution with the refunds of its leftovers, for
+     * the 'KnapsackWithLeftovers' objective: the profit of its items plus the
+     * refunds of the leftovers of its bins containing items (see
+     * 'Instance::leftover_refund').
+     */
+    inline Profit profit_with_leftovers() const { return item_profit_ + leftover_refund_; }
+
+    /**
+     * Get the cost of the patterns of the solution, for the
+     * 'VariableSizedBinPackingCuttingCost' objective: the sum, over the
+     * different bins of the solution (see 'number_of_different_bins'), of the
+     * pattern cost of their bin type.
+     *
+     * Each different bin is a pattern: identical bins stored separately are
+     * charged separately. Grouping them is the responsibility of the
+     * algorithms (see 'group_identical_bins').
+     */
+    inline Profit pattern_cost() const { return pattern_cost_; }
+
+    /**
+     * Get the cutting cost of the solution, for the
+     * 'VariableSizedBinPackingCuttingCost' objective: the cost of its bins plus
+     * the cost of its patterns (see 'pattern_cost').
+     */
+    inline Profit cutting_cost() const { return bin_cost_ + pattern_cost_; }
+
     /** Get the length of the solution. */
     inline Volume length() const { return length_; }
 
@@ -180,8 +207,8 @@ public:
 
     /**
      * Get the total length occupied by the items of the solution: their
-     * length minus their nesting length, except for the first item of each
-     * bin.
+     * length plus the item-item minimum spacing minus their nesting length,
+     * except for the first item of each bin.
      */
     inline Area item_nested_length() const { return item_nested_length_; }
 
@@ -283,6 +310,15 @@ private:
 
     /** Net cost of the solution. */
     Profit net_cost_ = 0;
+
+    /**
+     * Refunds of the leftovers of the bins containing items (see
+     * 'profit_with_leftovers').
+     */
+    Profit leftover_refund_ = 0;
+
+    /** Cost of the patterns of the solution (see 'pattern_cost'). */
+    Profit pattern_cost_ = 0;
 
     /** Number of copies of each bin type in the solution. */
     std::vector<BinPos> bin_copies_;

@@ -4,7 +4,7 @@
 
 #include "packingsolver/box/solution.hpp"
 #include "packingsolver/box/algorithm_formatter.hpp"
-#include "box/solution_builder.hpp"
+#include "packingsolver/box/solution_builder.hpp"
 #include "box/static_stability.hpp"
 #include "packingsolver/algorithms/resource.hpp"
 #include "algorithms/thread_pool.hpp"
@@ -129,6 +129,58 @@ BranchingSchemeMaximalSpaces::BranchingSchemeMaximalSpaces(
     bin_box_.z = max_reachable_lengths.z[bin_type.box.z];
     copy_dependent_resource_consumptions_
         = copy_dependent_resource_consumptions(instance_)[bin_type_id];
+    for (ResourceId resource_id = 0;
+            resource_id < bin_type.number_of_resources();
+            ++resource_id) {
+        if (!bin_type.resource(resource_id).penalize)
+            has_hard_resources_ = true;
+    }
+    invalid_blocks_ = InvalidBlocks(
+            instance_.number_of_item_types(),
+            blocks_[bin_type_id]);
+
+    // Upper bounds of the fitnesses of the blocks. The resource penalties
+    // only decrease the profit of a block if they are non-negative, the
+    // relative contact area and the loss factor are at most 1, and the
+    // fitness increases with the profit, with the relative contact area and
+    // with the loss factor if the exponents are non-negative. Thus, the
+    // fitness of a block is at most the fitness computed with the profit of
+    // its items and with a relative contact area and a loss factor of 1. A
+    // small margin covers the rounding errors of 'std::pow'.
+    bool non_negative_penalties = true;
+    for (ResourceId resource_id = 0;
+            resource_id < bin_type.number_of_resources();
+            ++resource_id) {
+        const Resource& resource = bin_type.resource(resource_id);
+        if (resource.penalize && resource.penalty < 0)
+            non_negative_penalties = false;
+    }
+    if (parameters_.profit_density_exponent >= 0
+            && parameters_.alpha >= 0
+            && parameters_.beta >= 0
+            && parameters_.alpha_2 >= 0
+            && parameters_.beta_2 >= 0
+            && non_negative_penalties) {
+        for (int configuration = 0; configuration < 2; ++configuration) {
+            double gamma = (configuration == 0)?
+                parameters_.gamma:
+                parameters_.gamma_2;
+            for (const Block& block: blocks_[bin_type_id]) {
+                double value = block.item_profit;
+                if (value <= 0) {
+                    guide_upper_bounds_[configuration].push_back(0.0);
+                    continue;
+                }
+                value = block.item_volume * std::pow(
+                        value / block.item_volume,
+                        parameters_.profit_density_exponent);
+                guide_upper_bounds_[configuration].push_back(
+                        (1 + 1e-9) * value * std::pow(
+                            (double)block.number_of_items,
+                            -gamma));
+            }
+        }
+    }
 }
 
 const std::vector<double>& BranchingSchemeMaximalSpaces::insertion_resource_consumption(
@@ -170,7 +222,8 @@ Profit BranchingSchemeMaximalSpaces::insertion_profit(
             instance_,
             instance_.bin_type_id(0),
             node.resource_consumption,
-            insertion_resource_consumption(node, block));
+            insertion_resource_consumption(node, block),
+            block.resource_ids);
 }
 
 const std::shared_ptr<BranchingSchemeMaximalSpaces::Node> BranchingSchemeMaximalSpaces::root() const
@@ -372,6 +425,10 @@ const std::vector<BranchingSchemeMaximalSpaces::Insertion>& BranchingSchemeMaxim
             const EmptySpace& space = parent->empty_spaces[best.space_idx];
             SpaceContactInfo contact_info = compute_space_contact_info(
                     parent->placed_blocks, bin_type_id, space, delta);
+            // Each insertion gives a solution: the parent with the block.
+            // The best one is reported (see 'report_solution').
+            Profit best_insertion_profit = -std::numeric_limits<Profit>::infinity();
+            ItemPos best_insertion_pos = -1;
             for (ItemPos block_id: parent->valid_block_ids) {
                 const Block& block = blocks_[bin_type_id][block_id];
                 if (block.box.x > space.box.x
@@ -380,12 +437,24 @@ const std::vector<BranchingSchemeMaximalSpaces::Insertion>& BranchingSchemeMaxim
                     continue;
                 if (parent->weight + block.weight > maximum_weight)
                     continue;
+                Profit profit = parent->profit + insertion_profit(*parent, block);
+                if (profit > best_insertion_profit) {
+                    best_insertion_profit = profit;
+                    best_insertion_pos = (ItemPos)insertions_.size();
+                }
                 Insertion insertion;
                 insertion.space_id = best.space_idx;
                 insertion.block_id = block_id;
                 insertion.bl_corner = compute_block_position(best.anchor, space, block.box);
                 insertion.guide = compute_insertion_guide(*parent, insertion, contact_info);
                 insertions_.push_back(insertion);
+            }
+            if (best_insertion_pos != -1 && best_insertion_profit > best_profit_) {
+                Node node = *parent;
+                node.cached_insertions.clear();
+                node.next_child_pos = 0;
+                apply_insertion(node, insertions_[best_insertion_pos]);
+                report_solution(node, "insertion");
             }
         }
     }
@@ -414,6 +483,10 @@ BranchingSchemeMaximalSpaces::Insertion BranchingSchemeMaximalSpaces::best_inser
             const EmptySpace& space = parent.empty_spaces[best_space.space_idx];
             SpaceContactInfo contact_info = compute_space_contact_info(
                     parent.placed_blocks, bin_type_id, space, delta);
+            // Set of parameters of the fitness (see
+            // 'compute_insertion_guide').
+            int configuration = ((double)parent.item_volume / bin_box_.volume()
+                    < parameters_.configuration_switch_threshold)? 0: 1;
             for (ItemPos block_id: parent.valid_block_ids) {
                 const Block& block = blocks_[bin_type_id][block_id];
                 if (block.box.x > space.box.x
@@ -422,6 +495,10 @@ BranchingSchemeMaximalSpaces::Insertion BranchingSchemeMaximalSpaces::best_inser
                     continue;
                 if (parent.weight + block.weight > maximum_weight)
                     continue;
+                if (!guide_upper_bounds_[configuration].empty()
+                        && guide_upper_bounds_[configuration][block_id] <= best_score) {
+                    continue;
+                }
                 Insertion insertion;
                 insertion.space_id = best_space.space_idx;
                 insertion.block_id = block_id;
@@ -545,67 +622,97 @@ double BranchingSchemeMaximalSpaces::compute_relative_contact_area(
     Length block_zl = bl_corner.z;
     Length block_zh = bl_corner.z + block.box.z;
 
+    // The contacts of a face are counted at most once: with the tolerance, a
+    // wall and a neighbor, or two neighbors, may both be in contact with the
+    // same part of the face. If the face is in contact with a wall, it is in
+    // contact over its whole area; otherwise, the contact of the face is the
+    // sum of the contacts with its neighbors, at most its area. Thus, the
+    // relative contact area is at most 1.
     Volume contact = 0;
 
     // XL face (block's -x face touching space's -x side)
-    if (info.xl_wall && std::abs(block_xl - info.space_xs) <= btol_x)
+    if (info.xl_wall && std::abs(block_xl - info.space_xs) <= btol_x) {
         contact += block.box.y * block.box.z;
-    for (const SpaceContactInfo::Neighbor& nb: info.xl_neighbors) {
-        if (std::abs(block_xl - nb.orthogonal_pos) > btol_x)
-            continue;
-        Length ov1 = std::max((Length)0, std::min(rel_y + block.box.y, nb.hi1) - std::max(rel_y, nb.lo1));
-        Length ov2 = std::max((Length)0, std::min(rel_z + block.box.z, nb.hi2) - std::max(rel_z, nb.lo2));
-        contact += ov1 * ov2;
+    } else {
+        Volume face_contact = 0;
+        for (const SpaceContactInfo::Neighbor& nb: info.xl_neighbors) {
+            if (std::abs(block_xl - nb.orthogonal_pos) > btol_x)
+                continue;
+            Length ov1 = std::max((Length)0, std::min(rel_y + block.box.y, nb.hi1) - std::max(rel_y, nb.lo1));
+            Length ov2 = std::max((Length)0, std::min(rel_z + block.box.z, nb.hi2) - std::max(rel_z, nb.lo2));
+            face_contact += ov1 * ov2;
+        }
+        contact += (std::min)(face_contact, (Volume)block.box.y * block.box.z);
     }
     // XH face (block's +x face touching space's +x side)
-    if (info.xh_wall && std::abs(block_xh - (info.space_xs + info.space_bx)) <= btol_x)
+    if (info.xh_wall && std::abs(block_xh - (info.space_xs + info.space_bx)) <= btol_x) {
         contact += block.box.y * block.box.z;
-    for (const SpaceContactInfo::Neighbor& nb: info.xh_neighbors) {
-        if (std::abs(block_xh - nb.orthogonal_pos) > btol_x)
-            continue;
-        Length ov1 = std::max((Length)0, std::min(rel_y + block.box.y, nb.hi1) - std::max(rel_y, nb.lo1));
-        Length ov2 = std::max((Length)0, std::min(rel_z + block.box.z, nb.hi2) - std::max(rel_z, nb.lo2));
-        contact += ov1 * ov2;
+    } else {
+        Volume face_contact = 0;
+        for (const SpaceContactInfo::Neighbor& nb: info.xh_neighbors) {
+            if (std::abs(block_xh - nb.orthogonal_pos) > btol_x)
+                continue;
+            Length ov1 = std::max((Length)0, std::min(rel_y + block.box.y, nb.hi1) - std::max(rel_y, nb.lo1));
+            Length ov2 = std::max((Length)0, std::min(rel_z + block.box.z, nb.hi2) - std::max(rel_z, nb.lo2));
+            face_contact += ov1 * ov2;
+        }
+        contact += (std::min)(face_contact, (Volume)block.box.y * block.box.z);
     }
     // YL face
-    if (info.yl_wall && std::abs(block_yl - info.space_ys) <= btol_y)
+    if (info.yl_wall && std::abs(block_yl - info.space_ys) <= btol_y) {
         contact += block.box.x * block.box.z;
-    for (const SpaceContactInfo::Neighbor& nb: info.yl_neighbors) {
-        if (std::abs(block_yl - nb.orthogonal_pos) > btol_y)
-            continue;
-        Length ov1 = std::max((Length)0, std::min(rel_x + block.box.x, nb.hi1) - std::max(rel_x, nb.lo1));
-        Length ov2 = std::max((Length)0, std::min(rel_z + block.box.z, nb.hi2) - std::max(rel_z, nb.lo2));
-        contact += ov1 * ov2;
+    } else {
+        Volume face_contact = 0;
+        for (const SpaceContactInfo::Neighbor& nb: info.yl_neighbors) {
+            if (std::abs(block_yl - nb.orthogonal_pos) > btol_y)
+                continue;
+            Length ov1 = std::max((Length)0, std::min(rel_x + block.box.x, nb.hi1) - std::max(rel_x, nb.lo1));
+            Length ov2 = std::max((Length)0, std::min(rel_z + block.box.z, nb.hi2) - std::max(rel_z, nb.lo2));
+            face_contact += ov1 * ov2;
+        }
+        contact += (std::min)(face_contact, (Volume)block.box.x * block.box.z);
     }
     // YH face
-    if (info.yh_wall && std::abs(block_yh - (info.space_ys + info.space_by)) <= btol_y)
+    if (info.yh_wall && std::abs(block_yh - (info.space_ys + info.space_by)) <= btol_y) {
         contact += block.box.x * block.box.z;
-    for (const SpaceContactInfo::Neighbor& nb: info.yh_neighbors) {
-        if (std::abs(block_yh - nb.orthogonal_pos) > btol_y)
-            continue;
-        Length ov1 = std::max((Length)0, std::min(rel_x + block.box.x, nb.hi1) - std::max(rel_x, nb.lo1));
-        Length ov2 = std::max((Length)0, std::min(rel_z + block.box.z, nb.hi2) - std::max(rel_z, nb.lo2));
-        contact += ov1 * ov2;
+    } else {
+        Volume face_contact = 0;
+        for (const SpaceContactInfo::Neighbor& nb: info.yh_neighbors) {
+            if (std::abs(block_yh - nb.orthogonal_pos) > btol_y)
+                continue;
+            Length ov1 = std::max((Length)0, std::min(rel_x + block.box.x, nb.hi1) - std::max(rel_x, nb.lo1));
+            Length ov2 = std::max((Length)0, std::min(rel_z + block.box.z, nb.hi2) - std::max(rel_z, nb.lo2));
+            face_contact += ov1 * ov2;
+        }
+        contact += (std::min)(face_contact, (Volume)block.box.x * block.box.z);
     }
     // ZL face
-    if (info.zl_wall && std::abs(block_zl - info.space_zs) <= btol_z)
+    if (info.zl_wall && std::abs(block_zl - info.space_zs) <= btol_z) {
         contact += block.box.x * block.box.y;
-    for (const SpaceContactInfo::Neighbor& nb: info.zl_neighbors) {
-        if (std::abs(block_zl - nb.orthogonal_pos) > btol_z)
-            continue;
-        Length ov1 = std::max((Length)0, std::min(rel_x + block.box.x, nb.hi1) - std::max(rel_x, nb.lo1));
-        Length ov2 = std::max((Length)0, std::min(rel_y + block.box.y, nb.hi2) - std::max(rel_y, nb.lo2));
-        contact += ov1 * ov2;
+    } else {
+        Volume face_contact = 0;
+        for (const SpaceContactInfo::Neighbor& nb: info.zl_neighbors) {
+            if (std::abs(block_zl - nb.orthogonal_pos) > btol_z)
+                continue;
+            Length ov1 = std::max((Length)0, std::min(rel_x + block.box.x, nb.hi1) - std::max(rel_x, nb.lo1));
+            Length ov2 = std::max((Length)0, std::min(rel_y + block.box.y, nb.hi2) - std::max(rel_y, nb.lo2));
+            face_contact += ov1 * ov2;
+        }
+        contact += (std::min)(face_contact, (Volume)block.box.x * block.box.y);
     }
     // ZH face
-    if (info.zh_wall && std::abs(block_zh - (info.space_zs + info.space_bz)) <= btol_z)
+    if (info.zh_wall && std::abs(block_zh - (info.space_zs + info.space_bz)) <= btol_z) {
         contact += block.box.x * block.box.y;
-    for (const SpaceContactInfo::Neighbor& nb: info.zh_neighbors) {
-        if (std::abs(block_zh - nb.orthogonal_pos) > btol_z)
-            continue;
-        Length ov1 = std::max((Length)0, std::min(rel_x + block.box.x, nb.hi1) - std::max(rel_x, nb.lo1));
-        Length ov2 = std::max((Length)0, std::min(rel_y + block.box.y, nb.hi2) - std::max(rel_y, nb.lo2));
-        contact += ov1 * ov2;
+    } else {
+        Volume face_contact = 0;
+        for (const SpaceContactInfo::Neighbor& nb: info.zh_neighbors) {
+            if (std::abs(block_zh - nb.orthogonal_pos) > btol_z)
+                continue;
+            Length ov1 = std::max((Length)0, std::min(rel_x + block.box.x, nb.hi1) - std::max(rel_x, nb.lo1));
+            Length ov2 = std::max((Length)0, std::min(rel_y + block.box.y, nb.hi2) - std::max(rel_y, nb.lo2));
+            face_contact += ov1 * ov2;
+        }
+        contact += (std::min)(face_contact, (Volume)block.box.x * block.box.y);
     }
     double block_surface_area = 2.0 * (
         (double)block.box.x * block.box.y
@@ -654,21 +761,38 @@ void BranchingSchemeMaximalSpaces::apply_insertion(
     // item copies available after this placement, or which would exceed the
     // capacity of a resource which is not penalized. The consumptions only
     // increase, so such a block can't be placed anymore.
+    // Without resources which are not penalized, only the numbers of copies
+    // of the item types of the inserted block can make blocks invalid: these
+    // blocks are found without checking all the valid blocks (see
+    // 'InvalidBlocks').
     {
         const std::vector<Block>& bin_blocks = blocks_[bin_type_id];
+        if (!has_hard_resources_) {
+            for (const auto& item_copy: block.item_copies) {
+                invalid_blocks_.mark_item_type(
+                        item_copy.first,
+                        instance_.item_type(item_copy.first).copies
+                        - node.item_number_of_copies[item_copy.first]);
+            }
+        }
         ItemPos block_idx = 0;
-        while (block_idx < (ItemPos)node.valid_block_ids.size()) {
+        while ((has_hard_resources_ || invalid_blocks_.has_marked_blocks())
+                && block_idx < (ItemPos)node.valid_block_ids.size()) {
             const Block& candidate = bin_blocks[node.valid_block_ids[block_idx]];
             bool feasible = true;
-            for (const auto& item_copy: candidate.item_copies) {
-                if (node.item_number_of_copies[item_copy.first] + item_copy.second
-                        > instance_.item_type(item_copy.first).copies) {
-                    feasible = false;
-                    break;
+            if (!has_hard_resources_) {
+                feasible = !invalid_blocks_.marked(node.valid_block_ids[block_idx]);
+            } else {
+                for (const auto& item_copy: candidate.item_copies) {
+                    if (node.item_number_of_copies[item_copy.first] + item_copy.second
+                            > instance_.item_type(item_copy.first).copies) {
+                        feasible = false;
+                        break;
+                    }
                 }
+                if (feasible && !block_resource_feasible(node, candidate))
+                    feasible = false;
             }
-            if (feasible && !block_resource_feasible(node, candidate))
-                feasible = false;
             if (!feasible) {
                 node.valid_block_ids[block_idx] = node.valid_block_ids.back();
                 node.valid_block_ids.pop_back();
@@ -676,6 +800,7 @@ void BranchingSchemeMaximalSpaces::apply_insertion(
                 ++block_idx;
             }
         }
+        invalid_blocks_.clear();
     }
 
     cut_spaces(node.empty_spaces, insertion.bl_corner, block.box);
@@ -757,11 +882,15 @@ Solution BranchingSchemeMaximalSpaces::to_solution(const std::shared_ptr<Node>& 
             break;
         apply_insertion(greedy_node, insertion);
     }
+    return node_to_solution(greedy_node);
+}
 
+Solution BranchingSchemeMaximalSpaces::node_to_solution(const Node& node) const
+{
     SolutionBuilder solution_builder(instance_);
     BinTypeId bin_type_id = instance_.bin_type_id(0);
     BinPos bin_pos = solution_builder.add_bin(bin_type_id, 1);
-    for (const Node::PlacedBlock& pb: greedy_node.placed_blocks) {
+    for (const Node::PlacedBlock& pb: node.placed_blocks) {
         const Block& block = blocks_[bin_type_id][pb.block_id];
         for (const SolutionItem& solution_item: block.items) {
             Point item_bl_corner;
@@ -788,7 +917,19 @@ Profit BranchingSchemeMaximalSpaces::compute_guide_greedy(const Node& node) cons
             break;
         apply_insertion(greedy_node, insertion);
     }
+    report_solution(greedy_node, "greedy");
     return greedy_node.profit;
+}
+
+void BranchingSchemeMaximalSpaces::report_solution(
+        const Node& node,
+        const std::string& label) const
+{
+    if (node.profit <= best_profit_)
+        return;
+    best_profit_ = node.profit;
+    if (new_solution_callback_)
+        new_solution_callback_(node_to_solution(node), label);
 }
 
 std::shared_ptr<BranchingSchemeMaximalSpaces::Node> BranchingSchemeMaximalSpaces::next_child(
@@ -1042,6 +1183,19 @@ const packingsolver::box::TreeSearchMaximalSpacesOutput packingsolver::box::tree
         AlgorithmFormatter* scheme_algorithm_formatter = (deterministic)?
             local_algorithm_formatters[(size_t)scheme_idx].get():
             &algorithm_formatter;
+        // The solutions seen by the branching scheme which are not nodes of
+        // the search (see 'BranchingSchemeMaximalSpaces::
+        // set_new_solution_callback'), made stable as the solutions of the
+        // search below.
+        branching_schemes[scheme_idx].set_new_solution_callback(
+                [scheme_algorithm_formatter](
+                    const Solution& solution,
+                    const std::string& label)
+                {
+                    Solution stable_solution = remove_unbalanced_items(
+                            drop_items(solution));
+                    scheme_algorithm_formatter->update_solution(stable_solution, label);
+                });
         ibs_parameters_list[scheme_idx].new_solution_callback
             = [&instance, scheme_algorithm_formatter, &branching_schemes, scheme_idx](
                     const treesearchsolver::Output<BranchingSchemeMaximalSpaces>& tss_output)

@@ -103,6 +103,7 @@ std::ostream& Instance::format(
             << "Largest item profit:   " << largest_item_profit() << std::endl
             << "Largest item copies:   " << largest_item_copies() << std::endl
             << "Largest bin cost:      " << largest_bin_cost() << std::endl
+            << "Item-item min spacing: " << item_item_minimum_spacing() << std::endl
             ;
     }
 
@@ -316,6 +317,7 @@ void Instance::write_csv(
         "ID,"
         "X,"
         "COST,"
+        "PATTERN_COST,"
         "COPIES,"
         "COPIES_MIN,"
         "MAXIMUM_WEIGHT" << std::endl;
@@ -327,6 +329,7 @@ void Instance::write_csv(
             << bin_type_id << ","
             << bin_type.length << ","
             << bin_type.cost << ","
+            << bin_type.pattern_cost << ","
             << bin_type.copies << ","
             << bin_type.copies_min << ","
             << bin_type.maximum_weight << std::endl;
@@ -351,6 +354,10 @@ void Instance::write_csv(
         f_parameters << "variable_sized_bin_packing_goal,"
             << std::setprecision(std::numeric_limits<Profit>::max_digits10)
             << variable_sized_bin_packing_goal() << std::endl;
+    }
+    if (item_item_minimum_spacing() != 0) {
+        f_parameters << "item_item_minimum_spacing,"
+            << item_item_minimum_spacing() << std::endl;
     }
 }
 
@@ -377,6 +384,8 @@ void Instance::write_json(
         json["knapsack_cutoff"] = knapsack_cutoff();
     if (variable_sized_bin_packing_goal() != 0)
         json["variable_sized_bin_packing_goal"] = variable_sized_bin_packing_goal();
+    if (item_item_minimum_spacing() != 0)
+        json["item_item_minimum_spacing"] = item_item_minimum_spacing();
 
     json["bin_types"] = nlohmann::json::array();
     for (BinTypeId bin_type_id = 0;
@@ -386,6 +395,8 @@ void Instance::write_json(
         nlohmann::json json_bin_type;
         json_bin_type["length"] = bin_type.length;
         json_bin_type["cost"] = bin_type.cost;
+        if (bin_type.pattern_cost != 0)
+            json_bin_type["pattern_cost"] = bin_type.pattern_cost;
         json_bin_type["copies"] = bin_type.copies;
         json_bin_type["copies_min"] = bin_type.copies_min;
         if (bin_type.maximum_weight != std::numeric_limits<Weight>::infinity())

@@ -2,6 +2,7 @@
 
 #include "packingsolver/rectangle/instance_builder.hpp"
 #include "packingsolver/rectangle/optimize.hpp"
+#include "packingsolver/rectangle/solution_builder.hpp"
 
 using namespace packingsolver;
 using namespace packingsolver::python;
@@ -69,6 +70,7 @@ void bind_rectangle(nb::module_& m)
 
     nb::class_<Instance>(m, "Instance")
         .def("objective", &Instance::objective)
+        .def("item_item_minimum_spacing", &Instance::item_item_minimum_spacing)
         .def("number_of_item_types", &Instance::number_of_item_types)
         .def("item_type",
                 [](const Instance& instance, ItemTypeId item_type_id) -> const ItemType& {
@@ -116,6 +118,7 @@ void bind_rectangle(nb::module_& m)
         .def("set_group_weight_constraints", &InstanceBuilder::set_group_weight_constraints,
                 nb::arg("group_id"), nb::arg("check_weight_constraints"))
         .def("set_unloading_constraint", &InstanceBuilder::set_unloading_constraint, nb::arg("unloading_constraint"))
+        .def("set_item_item_minimum_spacing", &InstanceBuilder::set_item_item_minimum_spacing, nb::arg("item_item_minimum_spacing"))
         .def("set_leftover_mode", &InstanceBuilder::set_leftover_mode, nb::arg("leftover_mode"))
         .def("set_leftover_value_type", &InstanceBuilder::set_leftover_value_type, nb::arg("leftover_value_type"))
         .def("set_leftover_all_bins", &InstanceBuilder::set_leftover_all_bins, nb::arg("leftover_all_bins"))
@@ -250,6 +253,14 @@ void bind_rectangle(nb::module_& m)
         .def_ro("items", &SolutionBin::items);
 
     nb::class_<Solution>(m, "Solution")
+        .def_static("read", &solution_read_path<SolutionBuilder, Instance>,
+                nb::arg("instance"), nb::arg("certificate_path"),
+                nb::keep_alive<0, 1>(),
+                "Read a solution of 'instance' from a certificate file (the format 'Solution.write' writes).")
+        .def_static("read", &solution_read_stream<SolutionBuilder, Instance>,
+                nb::arg("instance"), nb::arg("stream"),
+                nb::keep_alive<0, 1>(),
+                "Read a solution of 'instance' from a certificate text stream (e.g. 'io.StringIO').")
         .def("feasible", &Solution::feasible)
         .def("full", &Solution::full)
         .def("number_of_bins", &Solution::number_of_bins)
@@ -322,7 +333,6 @@ void bind_rectangle(nb::module_& m)
         .def_rw("use_bar_relaxation", &OptimizeParameters::use_bar_relaxation)
         .def_rw("use_tree_search", &OptimizeParameters::use_tree_search)
         .def_rw("use_tree_search_maximal_spaces", &OptimizeParameters::use_tree_search_maximal_spaces)
-        .def_rw("use_sequential_single_knapsack", &OptimizeParameters::use_sequential_single_knapsack)
         .def_rw("use_sequential_value_correction", &OptimizeParameters::use_sequential_value_correction)
         .def_rw("use_dichotomic_search", &OptimizeParameters::use_dichotomic_search)
         .def_rw("use_column_generation", &OptimizeParameters::use_column_generation)
@@ -334,10 +344,11 @@ void bind_rectangle(nb::module_& m)
         .def_rw("many_items_in_bins_threshold", &OptimizeParameters::many_items_in_bins_threshold)
         .def_rw("many_items_in_section_threshold", &OptimizeParameters::many_items_in_section_threshold)
         .def_rw("many_item_type_copies_factor", &OptimizeParameters::many_item_type_copies_factor)
-        .def_rw("sequential_value_correction_subproblem_tree_search_queue_size", &OptimizeParameters::sequential_value_correction_subproblem_tree_search_queue_size)
-        .def_rw("sequential_value_correction_subproblem_tree_search_maximal_spaces_queue_size", &OptimizeParameters::sequential_value_correction_subproblem_tree_search_maximal_spaces_queue_size)
         .def_rw("sequential_value_correction_restrict_bin_types", &OptimizeParameters::sequential_value_correction_restrict_bin_types)
         .def_rw("sequential_value_correction_scarce_item_types_profit_factor_exponent", &OptimizeParameters::sequential_value_correction_scarce_item_types_profit_factor_exponent)
+        .def_rw("sequential_value_correction_initial_profit_relative_space_factor", &OptimizeParameters::sequential_value_correction_initial_profit_relative_space_factor)
+        .def_rw("sequential_value_correction_minimum_fill_rate_spread", &OptimizeParameters::sequential_value_correction_minimum_fill_rate_spread)
+        .def_rw("sequential_value_correction_maximum_number_of_iterations_without_improvement", &OptimizeParameters::sequential_value_correction_maximum_number_of_iterations_without_improvement)
         .def_rw("column_generation_subproblem_tree_search_queue_size", &OptimizeParameters::column_generation_subproblem_tree_search_queue_size)
         .def_rw("column_generation_subproblem_tree_search_maximal_spaces_queue_size", &OptimizeParameters::column_generation_subproblem_tree_search_maximal_spaces_queue_size)
         .def_rw("benders_decomposition_subproblem_tree_search_queue_size", &OptimizeParameters::benders_decomposition_subproblem_tree_search_queue_size)
@@ -345,8 +356,8 @@ void bind_rectangle(nb::module_& m)
         .def_rw("benders_decomposition_subproblem_use_tree_search_packing_classes", &OptimizeParameters::benders_decomposition_subproblem_use_tree_search_packing_classes)
         .def_rw("not_anytime_tree_search_queue_size", &OptimizeParameters::not_anytime_tree_search_queue_size)
         .def_rw("not_anytime_tree_search_maximal_spaces_queue_size", &OptimizeParameters::not_anytime_tree_search_maximal_spaces_queue_size)
-        .def_rw("not_anytime_sequential_single_knapsack_subproblem_tree_search_queue_size", &OptimizeParameters::not_anytime_sequential_single_knapsack_subproblem_tree_search_queue_size)
-        .def_rw("not_anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_queue_size", &OptimizeParameters::not_anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_queue_size)
+        .def_rw("not_anytime_sequential_value_correction_subproblem_tree_search_queue_size", &OptimizeParameters::not_anytime_sequential_value_correction_subproblem_tree_search_queue_size)
+        .def_rw("not_anytime_sequential_value_correction_subproblem_tree_search_maximal_spaces_queue_size", &OptimizeParameters::not_anytime_sequential_value_correction_subproblem_tree_search_maximal_spaces_queue_size)
         .def_rw("not_anytime_sequential_value_correction_number_of_iterations", &OptimizeParameters::not_anytime_sequential_value_correction_number_of_iterations)
         .def_rw("not_anytime_benders_decomposition_number_of_iterations", &OptimizeParameters::not_anytime_benders_decomposition_number_of_iterations)
         .def_rw("not_anytime_benders_decomposition_contiguity_number_of_iterations", &OptimizeParameters::not_anytime_benders_decomposition_contiguity_number_of_iterations)

@@ -31,6 +31,16 @@ struct Output: packingsolver::Output<Instance, Solution>
     /** Variable-sized bin packing bound. */
     Profit variable_sized_bin_packing_bound = 0;
 
+    /**
+     * Bound on the cutting cost of the solutions, for the
+     * 'VariableSizedBinPackingCuttingCost' objective. For this objective,
+     * the algorithms which compute a bound on the cost of the bins update
+     * this bound instead of 'variable_sized_bin_packing_bound' (see
+     * 'variable_sized_bin_packing_cutting_cost_bound' in
+     * 'algorithms/common.hpp').
+     */
+    Profit cutting_cost_bound = 0;
+
     /** True if the instance has been proven infeasible. */
     bool is_proven_infeasible = false;
 
@@ -52,6 +62,15 @@ struct Output: packingsolver::Output<Instance, Solution>
                         || (std::isfinite(knapsack_goal)
                             && !strictly_greater_profit(knapsack_goal, solution_pool.best().profit())));
         }
+        case Objective::KnapsackWithLeftovers: {
+            if (knapsack_bound < solution_pool.best().instance().knapsack_cutoff())
+                return true;
+            Profit knapsack_goal = solution_pool.best().instance().knapsack_goal();
+            return solution_pool.best().feasible()
+                && (equal_profit(knapsack_bound, solution_pool.best().profit_with_leftovers())
+                        || (std::isfinite(knapsack_goal)
+                            && !strictly_greater_profit(knapsack_goal, solution_pool.best().profit_with_leftovers())));
+        }
         case Objective::BinPacking: {
             BinPos bin_packing_goal = solution_pool.best().instance().bin_packing_goal();
             return solution_pool.best().feasible()
@@ -69,6 +88,11 @@ struct Output: packingsolver::Output<Instance, Solution>
         case Objective::VariableSizedBinPackingWithLeftovers:
             // There is no bound on the value of the leftovers.
             return false;
+        case Objective::VariableSizedBinPackingCuttingCost:
+            return solution_pool.best().feasible()
+                && !strictly_lesser_cost(
+                        cutting_cost_bound,
+                        solution_pool.best().cutting_cost());
         case Objective::Feasibility:
             return solution_pool.best().feasible();
         default:
@@ -91,6 +115,7 @@ struct Output: packingsolver::Output<Instance, Solution>
             is_proven_infeasible = true;
         switch (solution_pool.best().instance().objective()) {
         case Objective::Knapsack:
+        case Objective::KnapsackWithLeftovers:
             if (output.knapsack_bound < knapsack_bound)
                 knapsack_bound = output.knapsack_bound;
             break;
@@ -98,9 +123,14 @@ struct Output: packingsolver::Output<Instance, Solution>
             if (output.bin_packing_bound > bin_packing_bound)
                 bin_packing_bound = output.bin_packing_bound;
             break;
-        case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers:
+        case Objective::VariableSizedBinPacking:
+        case Objective::VariableSizedBinPackingWithLeftovers:
             if (output.variable_sized_bin_packing_bound > variable_sized_bin_packing_bound)
                 variable_sized_bin_packing_bound = output.variable_sized_bin_packing_bound;
+            break;
+        case Objective::VariableSizedBinPackingCuttingCost:
+            if (output.cutting_cost_bound > cutting_cost_bound)
+                cutting_cost_bound = output.cutting_cost_bound;
             break;
         default:
             break;
@@ -113,6 +143,8 @@ struct Output: packingsolver::Output<Instance, Solution>
         json["KnapsackBound"] = knapsack_bound;
         json["BinPackingBound"] = bin_packing_bound;
         json["VariableSizedBinPackingBound"] = variable_sized_bin_packing_bound;
+        if (solution_pool.best().instance().objective() == Objective::VariableSizedBinPackingCuttingCost)
+            json["VariableSizedBinPackingCuttingCostBound"] = cutting_cost_bound;
         json["IsProvenInfeasible"] = is_proven_infeasible;
         return json;
     }
@@ -126,11 +158,17 @@ struct Output: packingsolver::Output<Instance, Solution>
         case Objective::Knapsack:
             write_bound(os, width, solution_pool.best().profit(), knapsack_bound);
             break;
+        case Objective::KnapsackWithLeftovers:
+            write_bound(os, width, solution_pool.best().profit_with_leftovers(), knapsack_bound);
+            break;
         case Objective::BinPacking:
             write_bound(os, width, solution_pool.best().number_of_bins(), bin_packing_bound);
             break;
         case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers:
             write_bound(os, width, solution_pool.best().cost(), variable_sized_bin_packing_bound);
+            break;
+        case Objective::VariableSizedBinPackingCuttingCost:
+            write_bound(os, width, solution_pool.best().cutting_cost(), cutting_cost_bound);
             break;
         case Objective::Feasibility:
             break;
@@ -163,9 +201,6 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
     /** Use tree search algorithm. */
     bool use_tree_search = false;
 
-    /** Use sequential single knapsack algorithm. */
-    bool use_sequential_single_knapsack = false;
-
     /** Use sequential value correction algorithm. */
     bool use_sequential_value_correction = false;
 
@@ -188,28 +223,51 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
     Counter many_item_type_copies_factor = 1;
 
     /**
-     * Size of the queue for the pricing knapsack subproblem of the sequential
-     * value correction algorithm.
-     */
-    NodeId sequential_value_correction_subproblem_tree_search_queue_size = 512;
-
-    /**
-     * For VariableSizedBinPacking, in the sequential value correction and the
-     * sequential single knapsack algorithms, restrict the bin types tried at
-     * each step to the ones in which the remaining item type which fits in
-     * the smallest number of available bins fits (see
+     * For VariableSizedBinPacking, in the sequential value correction
+     * algorithm, restrict the bin types tried at each step to the ones in
+     * which the remaining item type which fits in the smallest number of
+     * available bins fits (see
      * 'SequentialValueCorrectionParameters::restrict_bin_types').
      */
     bool sequential_value_correction_restrict_bin_types = true;
 
     /**
-     * For VariableSizedBinPacking, in the sequential value correction and the
-     * sequential single knapsack algorithms, exponent of the factor applied
-     * to the initial profit of the item types which compete for scarce bins
-     * (see 'SequentialValueCorrectionParameters::
+     * For VariableSizedBinPacking, in the sequential value correction
+     * algorithm, exponent of the factor applied to the initial profit of the
+     * item types which compete for scarce bins (see
+     * 'SequentialValueCorrectionParameters::
      * scarce_item_types_profit_factor_exponent'). 0 disables it.
      */
     double sequential_value_correction_scarce_item_types_profit_factor_exponent = 1.0;
+
+    /**
+     * Factor favoring the items which are large compared to the bins in the
+     * initial profits of the sequential value correction algorithm (see
+     * 'SequentialValueCorrectionParameters::
+     * initial_profit_relative_space_factor').
+     */
+    double sequential_value_correction_initial_profit_relative_space_factor = 0.5;
+
+    /**
+     * In anytime mode, the sequential value correction algorithm corrects the
+     * profits of the item types until correcting them can't improve the
+     * solution anymore, then increases the effort of the subproblems.
+     *
+     * Correcting the profits can't improve the solution anymore once the fill
+     * rates of the bins are uniform, that is, their spread is smaller than this
+     * value (see 'SequentialValueCorrectionParameters::minimum_fill_rate_spread').
+     */
+    double sequential_value_correction_minimum_fill_rate_spread = 0.05;
+
+    /**
+     * In anytime mode, correcting the profits can't improve the solution
+     * anymore after this number of consecutive iterations without improvement
+     * (see 'SequentialValueCorrectionParameters::
+     * maximum_number_of_iterations_without_improvement'). In the non-anytime
+     * modes, only 'not_anytime_sequential_value_correction_number_of_iterations'
+     * limits the number of iterations.
+     */
+    Counter sequential_value_correction_maximum_number_of_iterations_without_improvement = 2;
 
     /**
      * Size of the queue for the pricing knapsack subproblem of the column
@@ -248,12 +306,17 @@ struct OptimizeParameters: packingsolver::Parameters<Instance, Solution, Output>
     NodeId not_anytime_tree_search_queue_size = 4096;
 
     /**
-     * Size of the queue in the single knapsack subproblem of the sequential
-     * single knapsack algorithm.
+     * Size of the queue in the tree search algorithm for the single knapsack
+     * subproblems of the sequential value correction algorithm.
      */
-    NodeId not_anytime_sequential_single_knapsack_subproblem_tree_search_queue_size = 4096;
+    NodeId not_anytime_sequential_value_correction_subproblem_tree_search_queue_size = 512;
 
-    /** Number of iterations of the sequential value correction algorithm. */
+    /**
+     * Maximum number of iterations of the sequential value correction
+     * algorithm. It also stops when correcting the profits can't improve the
+     * solution anymore, see
+     * 'sequential_value_correction_minimum_fill_rate_spread'.
+     */
     Counter not_anytime_sequential_value_correction_number_of_iterations = 32;
 
     /**

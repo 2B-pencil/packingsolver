@@ -2,7 +2,7 @@
 
 #include "packingsolver/rectangleguillotine/algorithm_formatter.hpp"
 #include "rectangleguillotine/instance_flipper.hpp"
-#include "rectangleguillotine/solution_builder.hpp"
+#include "packingsolver/rectangleguillotine/solution_builder.hpp"
 #include "algorithms/thread_pool.hpp"
 
 #include "packingsolver/rectangleguillotine/instance_builder.hpp"
@@ -1713,7 +1713,11 @@ void ColumnGenerationPricingSolver::generate_lower_stage_patterns(
                     - 1e-9;
                 if (bound < 1)
                     break;
-                width = (Length)bound;
+                // 'max_profit_sum' may exceed the threshold by less than the
+                // tolerance of 'strictly_greater', and then 'bound' isn't
+                // smaller than 'width': decrease it anyway, otherwise the
+                // loop never ends.
+                width = (std::min)(width - 1, (Length)bound);
                 continue;
             }
         }
@@ -2196,8 +2200,9 @@ void column_generation_strips_vertical(
     cgslds_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
     cgslds_parameters.internal_diving = columngenerationsolver::Activation::Never;
     cgslds_parameters.column_generation_parameters.solver_name = parameters.linear_programming_solver_name;
-    cgslds_parameters.automatic_stop = (parameters.optimization_mode != OptimizationMode::Anytime
-            && parameters.optimization_mode != OptimizationMode::Exact);
+    if (parameters.optimization_mode != OptimizationMode::Anytime
+            && parameters.optimization_mode != OptimizationMode::Exact)
+        cgslds_parameters.automatic_stop_factor = 4;
     cgslds_parameters.new_solution_callback = [&instance, &algorithm_formatter](
             const columngenerationsolver::Output& cgs_output)
     {

@@ -2,6 +2,7 @@
 
 #include "packingsolver/box/instance_builder.hpp"
 #include "packingsolver/box/optimize.hpp"
+#include "packingsolver/box/solution_builder.hpp"
 
 using namespace packingsolver;
 using namespace packingsolver::python;
@@ -280,6 +281,14 @@ void bind_box(nb::module_& m)
         .def_ro("maximum_weight_above_feasible", &SolutionBin::maximum_weight_above_feasible);
 
     nb::class_<Solution>(m, "Solution")
+        .def_static("read", &solution_read_path<SolutionBuilder, Instance>,
+                nb::arg("instance"), nb::arg("certificate_path"),
+                nb::keep_alive<0, 1>(),
+                "Read a solution of 'instance' from a certificate file (the format 'Solution.write' writes).")
+        .def_static("read", &solution_read_stream<SolutionBuilder, Instance>,
+                nb::arg("instance"), nb::arg("stream"),
+                nb::keep_alive<0, 1>(),
+                "Read a solution of 'instance' from a certificate text stream (e.g. 'io.StringIO').")
         // Feasibility.
         .def("callback_feasible", &Solution::callback_feasible)
         .def("feasible", &Solution::feasible)
@@ -371,7 +380,6 @@ void bind_box(nb::module_& m)
         .def_rw("use_dual_feasible_functions", &OptimizeParameters::use_dual_feasible_functions)
         .def_rw("use_tree_search", &OptimizeParameters::use_tree_search)
         .def_rw("use_tree_search_maximal_spaces", &OptimizeParameters::use_tree_search_maximal_spaces)
-        .def_rw("use_sequential_single_knapsack", &OptimizeParameters::use_sequential_single_knapsack)
         .def_rw("use_sequential_value_correction", &OptimizeParameters::use_sequential_value_correction)
         .def_rw("use_dichotomic_search", &OptimizeParameters::use_dichotomic_search)
         .def_rw("use_column_generation", &OptimizeParameters::use_column_generation)
@@ -379,16 +387,17 @@ void bind_box(nb::module_& m)
         .def_rw("many_items_in_bins_threshold", &OptimizeParameters::many_items_in_bins_threshold)
         .def_rw("many_items_in_bins_threshold_2", &OptimizeParameters::many_items_in_bins_threshold_2)
         .def_rw("many_item_type_copies_factor", &OptimizeParameters::many_item_type_copies_factor)
-        .def_rw("sequential_value_correction_subproblem_tree_search_queue_size", &OptimizeParameters::sequential_value_correction_subproblem_tree_search_queue_size)
-        .def_rw("sequential_value_correction_subproblem_tree_search_maximal_spaces_queue_size", &OptimizeParameters::sequential_value_correction_subproblem_tree_search_maximal_spaces_queue_size)
         .def_rw("sequential_value_correction_restrict_bin_types", &OptimizeParameters::sequential_value_correction_restrict_bin_types)
         .def_rw("sequential_value_correction_scarce_item_types_profit_factor_exponent", &OptimizeParameters::sequential_value_correction_scarce_item_types_profit_factor_exponent)
+        .def_rw("sequential_value_correction_initial_profit_relative_space_factor", &OptimizeParameters::sequential_value_correction_initial_profit_relative_space_factor)
+        .def_rw("sequential_value_correction_minimum_fill_rate_spread", &OptimizeParameters::sequential_value_correction_minimum_fill_rate_spread)
+        .def_rw("sequential_value_correction_maximum_number_of_iterations_without_improvement", &OptimizeParameters::sequential_value_correction_maximum_number_of_iterations_without_improvement)
         .def_rw("column_generation_subproblem_tree_search_queue_size", &OptimizeParameters::column_generation_subproblem_tree_search_queue_size)
         .def_rw("column_generation_subproblem_tree_search_maximal_spaces_queue_size", &OptimizeParameters::column_generation_subproblem_tree_search_maximal_spaces_queue_size)
         .def_rw("not_anytime_tree_search_queue_size", &OptimizeParameters::not_anytime_tree_search_queue_size)
         .def_rw("not_anytime_tree_search_maximal_spaces_queue_size", &OptimizeParameters::not_anytime_tree_search_maximal_spaces_queue_size)
-        .def_rw("not_anytime_sequential_single_knapsack_subproblem_tree_search_queue_size", &OptimizeParameters::not_anytime_sequential_single_knapsack_subproblem_tree_search_queue_size)
-        .def_rw("not_anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_queue_size", &OptimizeParameters::not_anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_queue_size)
+        .def_rw("not_anytime_sequential_value_correction_subproblem_tree_search_queue_size", &OptimizeParameters::not_anytime_sequential_value_correction_subproblem_tree_search_queue_size)
+        .def_rw("not_anytime_sequential_value_correction_subproblem_tree_search_maximal_spaces_queue_size", &OptimizeParameters::not_anytime_sequential_value_correction_subproblem_tree_search_maximal_spaces_queue_size)
         .def_rw("not_anytime_sequential_value_correction_number_of_iterations", &OptimizeParameters::not_anytime_sequential_value_correction_number_of_iterations)
         .def_rw("not_anytime_dichotomic_search_subproblem_tree_search_queue_size", &OptimizeParameters::not_anytime_dichotomic_search_subproblem_tree_search_queue_size);
 

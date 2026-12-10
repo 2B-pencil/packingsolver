@@ -3,9 +3,12 @@
 #include "box/block.hpp"
 
 #include "algorithms/item_copies_hash.hpp"
+#include "algorithms/invalid_blocks.hpp"
 
 #include "optimizationtools/utils/utils.hpp"
 
+#include <array>
+#include <functional>
 #include <sstream>
 
 namespace packingsolver
@@ -407,7 +410,25 @@ public:
         return ss.str();
     }
 
+    /** Convert the greedy completion of 'node' into a solution. */
     Solution to_solution(const std::shared_ptr<Node>& node) const;
+
+    /**
+     * Set the function called with each new best solution that the
+     * branching scheme sees, and a label describing where it was found.
+     *
+     * Besides the nodes of the search, the branching scheme sees solutions
+     * which are not nodes of the search: the nodes obtained by inserting
+     * each block in the selected space of a node when generating its
+     * insertions, and the greedy completions of the nodes. They are all
+     * passed to this function when they are better than the best solution
+     * seen so far.
+     */
+    void set_new_solution_callback(
+            const std::function<void(const Solution&, const std::string&)>& new_solution_callback)
+    {
+        new_solution_callback_ = new_solution_callback;
+    }
 
     inline bool operator()(
             const std::shared_ptr<Node>& node_1,
@@ -441,10 +462,38 @@ private:
     mutable std::vector<Insertion> insertions_;
 
     /**
+     * Profit of the best solution seen by the branching scheme (see
+     * 'report_solution'). The root, with no item, is a solution of profit 0.
+     */
+    mutable Profit best_profit_ = 0;
+
+    /** See 'set_new_solution_callback'. */
+    std::function<void(const Solution&, const std::string&)> new_solution_callback_;
+
+    /**
      * For each item type, true iff its consumption of a resource of the bin
      * type depends on the number of its copies already in the bin.
      */
     std::vector<bool> copy_dependent_resource_consumptions_;
+
+    /** True iff the bin type has a resource which is not penalized. */
+    bool has_hard_resources_ = false;
+
+    /** Blocks which become invalid after an insertion; see 'apply_insertion'. */
+    mutable InvalidBlocks invalid_blocks_;
+
+    /**
+     * For each set of parameters of the fitness (see
+     * 'Parameters::configuration_switch_threshold') and each block of the
+     * bin type, an upper bound of the fitness of its insertions, wherever it
+     * is inserted. Empty if the fitness has no such bound: with negative
+     * exponents or with negative resource penalties.
+     *
+     * 'best_insertion' skips the blocks whose bound doesn't exceed the
+     * fitness of the best insertion found so far, without computing their
+     * fitness: they can't be better.
+     */
+    std::array<std::vector<double>, 2> guide_upper_bounds_;
 
     /** Buffer of 'insertion_resource_consumption'. */
     mutable std::vector<double> insertion_resource_consumption_;
@@ -669,6 +718,18 @@ private:
      * possible, and return the profit of the resulting greedy solution.
      */
     Profit compute_guide_greedy(const Node& node) const;
+
+    /** Convert 'node' into a solution, without completing it. */
+    Solution node_to_solution(const Node& node) const;
+
+    /**
+     * If 'node' is better than the best solution seen so far, make it the
+     * best one and pass it to the new solution callback (see
+     * 'set_new_solution_callback').
+     */
+    void report_solution(
+            const Node& node,
+            const std::string& label) const;
 
     /**
      * Return the delta (pseudo-contact tolerance) appropriate for node:

@@ -2,7 +2,7 @@
 
 #include "packingsolver/onedimensional/algorithm_formatter.hpp"
 #include "packingsolver/onedimensional/instance_builder.hpp"
-#include "onedimensional/solution_builder.hpp"
+#include "packingsolver/onedimensional/solution_builder.hpp"
 
 #include "mathoptsolverscmake/mathopt_mps.hpp"
 
@@ -109,6 +109,11 @@ BinPos compute_bin_instance_upper_bound(
         algorithm_formatter.update_solution(solution, "single bin type");
         if (instance.objective() == Objective::BinPacking) {
             algorithm_formatter.update_bin_packing_bound(sub_output.bin_packing_bound);
+        } else if (instance.objective() == Objective::VariableSizedBinPackingCuttingCost) {
+            algorithm_formatter.update_cutting_cost_bound(
+                    variable_sized_bin_packing_cutting_cost_bound(
+                        instance,
+                        (Profit)sub_output.bin_packing_bound * bin_type.cost));
         } else if (is_variable_sized_bin_packing(instance.objective())) {
             // A single bin type: cost is exactly bins used * that type's
             // cost, so a lower bound on bins used gives one on cost too.
@@ -1618,6 +1623,10 @@ MilpAssignmentOutput packingsolver::onedimensional::milp_assignment(
     if (parameters.solver == mathoptsolverscmake::SolverName::Highs) {
 #ifdef HIGHS_FOUND
         Highs highs;
+        // In 'NotAnytimeSequential' mode, a single thread, like the other
+        // HiGHS solves.
+        if (parameters.optimization_mode == OptimizationMode::NotAnytimeSequential)
+            highs.setOptionValue("threads", 1);
         mathoptsolverscmake::reduce_printout(highs);
         mathoptsolverscmake::set_time_limit(highs, parameters.timer.remaining_time());
         // In 'Exact' mode, the solve must prove optimality as 'Output::
@@ -1659,7 +1668,12 @@ MilpAssignmentOutput packingsolver::onedimensional::milp_assignment(
                     // the most up-to-date reporting - including from
                     // 'kCallbackMipImprovingSolution', not just
                     // 'kCallbackMipInterrupt'.
-                    if (is_variable_sized_bin_packing(instance.objective())) {
+                    if (instance.objective() == Objective::VariableSizedBinPackingCuttingCost) {
+                        algorithm_formatter.update_cutting_cost_bound(
+                                variable_sized_bin_packing_cutting_cost_bound(
+                                    instance,
+                                    highs_output->mip_dual_bound));
+                    } else if (is_variable_sized_bin_packing(instance.objective())) {
                         algorithm_formatter.update_variable_sized_bin_packing_bound(
                                 highs_output->mip_dual_bound);
                     } else if (instance.objective() == Objective::Knapsack) {
@@ -1719,7 +1733,10 @@ MilpAssignmentOutput packingsolver::onedimensional::milp_assignment(
         number_of_nodes = mathoptsolverscmake::get_number_of_nodes(highs);
         if (!milp_solution.empty()) {
             double bound = mathoptsolverscmake::get_bound(highs);
-            if (is_variable_sized_bin_packing(instance.objective())) {
+            if (instance.objective() == Objective::VariableSizedBinPackingCuttingCost) {
+                algorithm_formatter.update_cutting_cost_bound(
+                        variable_sized_bin_packing_cutting_cost_bound(instance, bound));
+            } else if (is_variable_sized_bin_packing(instance.objective())) {
                 algorithm_formatter.update_variable_sized_bin_packing_bound(bound);
             } else if (instance.objective() == Objective::Knapsack) {
                 algorithm_formatter.update_knapsack_bound(bound * milp_model.multiplier_profit);

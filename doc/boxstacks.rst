@@ -177,7 +177,7 @@ In Python, the optional fields of the bin types and of the item types are keywor
 Certificate format
 ^^^^^^^^^^^^^^^^^^
 
-The solution is written (command-line option ``--certificate``, ``Solution.write``) as a CSV file with the columns ``TYPE``, ``ID``, ``COPIES``, ``BIN``, ``STACK``, ``X``, ``Y``, ``Z``, ``LX``, ``LY``, ``LZ``, ``GROUP_ID``, ``ROTATION``. Each line is:
+The solution is written (command-line option ``--certificate``, ``Solution.write``) and read back (``Solution.read``) as a CSV file with the columns ``TYPE``, ``ID``, ``COPIES``, ``BIN``, ``STACK``, ``X``, ``Y``, ``Z``, ``LX``, ``LY``, ``LZ``, ``GROUP_ID``, ``ROTATION``. Each line is:
 
 * a bin (``TYPE`` ``BIN``): ``ID`` is its bin type, ``COPIES`` the number of identical bins it stands for, ``BIN`` its index in the solution, and ``LX``, ``LY``, ``LZ`` its dimensions;
 * a defect of a bin (``TYPE`` ``DEFECT``): ``ID`` is its index in its bin type, ``BIN`` the index of its bin, ``X``, ``Y`` the position of its corner, and ``LX``, ``LY`` its dimensions;
@@ -249,7 +249,7 @@ The following example packs 18 copies of a 2400 × 1250 × 1000 item into 7500 �
 Nesting height
 --------------
 
-When an item is placed on top of another item, the height it occupies may be reduced by its nesting height: this models hollow items (e.g. crates, buckets) that partially nest into each other when stacked, instead of resting flat on top.
+When an item is placed on top of another item, the height it occupies may be reduced by its nesting height: this models hollow items (e.g. crates, buckets) that partially nest into each other when stacked, instead of resting flat on top. The nesting height must be non-negative.
 
 .. image:: img/boxstacks_nesting_height.jpeg
    :align: center

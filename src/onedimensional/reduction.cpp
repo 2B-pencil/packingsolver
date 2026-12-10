@@ -1,7 +1,7 @@
 #include "packingsolver/onedimensional/reduction.hpp"
 
 #include "packingsolver/onedimensional/instance_builder.hpp"
-#include "onedimensional/solution_builder.hpp"
+#include "packingsolver/onedimensional/solution_builder.hpp"
 #include "algorithms/dominated_items.hpp"
 
 #include "subsetsumsolver/instance_builder.hpp"
@@ -398,6 +398,12 @@ bool Reduction::items_mergeable(
     const ItemType& item_type_2 = original_instance_->item_type(item_type_id_2);
 
     if (item_type_1.length != item_type_2.length)
+        return false;
+    // For 'VariableSizedBinPackingCuttingCost', each different bin is a
+    // pattern: when unreducing a solution, the copies of a merged item type
+    // would be distributed among its original item types regardless of the
+    // patterns, which may split a pattern into several ones.
+    if (original_instance_->objective() == Objective::VariableSizedBinPackingCuttingCost)
         return false;
     if (item_type_1.weight != item_type_2.weight
             || item_type_1.nesting_length != item_type_2.nesting_length
@@ -875,10 +881,11 @@ Length Reduction::max_achievable_length_sum(
         // (that is the direction that would make 'lift_item_lengths'
         // unsound), so every item type counts: a nesting one at its
         // smallest possible footprint (it takes 'length - nesting_length'
-        // whenever it is not the first item in its bin), and one with a
+        // whenever it is not the first item in its bin, and 'length' when it
+        // is, which is smaller for a negative nesting length), and one with a
         // finite 'maximum_weight_after' at its raw length (that constraint
         // only ever rules combinations out).
-        Length length = item.length - item_type.nesting_length;
+        Length length = item.length - (std::max)(item_type.nesting_length, (Length)0);
         if (length <= 0 || length > capacity)
             continue;
         // No subset within 'capacity' can ever use more copies than this.

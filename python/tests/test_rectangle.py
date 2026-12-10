@@ -1,5 +1,6 @@
 import _thread
 import gc
+import io
 import math
 import os
 import random
@@ -66,6 +67,23 @@ def test_instance_builder_invalid_argument():
     instance_builder = psr.InstanceBuilder()
     with pytest.raises(ValueError):
         instance_builder.add_item_type(-1, 5)
+
+
+def test_item_item_minimum_spacing():
+    # 3 items of 3 x 10 in bins of 10 x 10 with an item-item minimum spacing
+    # of 1: they need a length of 11, so they don't fit in a single bin.
+    instance_builder = psr.InstanceBuilder()
+    instance_builder.set_objective(psr.Objective.BinPacking)
+    with pytest.raises(ValueError):
+        instance_builder.set_item_item_minimum_spacing(-1)
+    instance_builder.set_item_item_minimum_spacing(1)
+    instance_builder.add_bin_type(10, 10, copies=3)
+    instance_builder.add_item_type(3, 10, copies=3)
+    instance = instance_builder.build()
+    assert instance.item_item_minimum_spacing() == 1
+    output = psr.optimize(instance, quiet_parameters())
+    assert output.solution.feasible()
+    assert output.solution.number_of_bins() == 2
 
 
 INSTANCE_BUILDER_HEADER = os.path.join(
@@ -332,6 +350,36 @@ def test_write(tmp_path):
     certificate_path = str(tmp_path / "solution.csv")
     output.solution.write(certificate_path)
     assert os.path.getsize(certificate_path) > 0
+
+
+def test_solution_read(tmp_path):
+    """A certificate written by 'Solution.write' reads back as the same solution."""
+    instance = bin_packing_instance(5)
+    output = psr.optimize(instance, quiet_parameters())
+    certificate_path = tmp_path / "solution.csv"
+    output.solution.write(str(certificate_path))
+    for source in (str(certificate_path), certificate_path, io.StringIO(certificate_path.read_text())):
+        solution = psr.Solution.read(instance, source)
+        assert solution.feasible()
+        assert solution.number_of_bins() == output.solution.number_of_bins()
+        assert solution.to_json() == output.solution.to_json()
+        stream = io.StringIO()
+        solution.write(stream)
+        assert stream.getvalue() == certificate_path.read_text()
+
+
+def test_solution_read_keeps_the_instance_alive(tmp_path):
+    output = psr.optimize(bin_packing_instance(5), quiet_parameters())
+    certificate_path = str(tmp_path / "solution.csv")
+    output.solution.write(certificate_path)
+    solution = psr.Solution.read(bin_packing_instance(5), certificate_path)
+    gc.collect()
+    assert solution.to_json() == output.solution.to_json()
+
+
+def test_solution_read_invalid_source():
+    with pytest.raises(TypeError):
+        psr.Solution.read(bin_packing_instance(5), 0)
 
 
 def test_to_json():

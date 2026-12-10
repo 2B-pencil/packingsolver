@@ -44,8 +44,10 @@ void Solution::update_indicators(
         // item to its end.
         Length previous_end = bin.end;
         item.start = bin.end;
-        if (number_of_items_in_bin > 0)
-            item.start -= item_type.nesting_length;
+        if (number_of_items_in_bin > 0) {
+            item.start += instance().item_item_minimum_spacing()
+                - item_type.nesting_length;
+        }
 
         bin.end = item.start + item_type.length;
         if (bin.end > bin_type.length) {
@@ -135,11 +137,17 @@ void Solution::update_indicators(
     if (!bin.items.empty())
         length_ = bin_length_ - bin_type.length + bin.end;
 
-    // Update the leftover value and the net cost.
+    // Update the leftover value, the net cost and the refunds of the
+    // leftovers of the bins containing items.
     bin.leftover_value = instance().leftover_value(bin.bin_type_id, bin.end);
-    net_cost_ += bin.copies * (
-            bin_type.cost
-            - instance().leftover_refund(bin.bin_type_id, bin.leftover_value));
+    Profit leftover_refund = instance().leftover_refund(bin.bin_type_id, bin.leftover_value);
+    net_cost_ += bin.copies * (bin_type.cost - leftover_refund);
+    if (!bin.items.empty())
+        leftover_refund_ += bin.copies * leftover_refund;
+
+    // Update the cost of the patterns: each different bin is a pattern (see
+    // 'pattern_cost').
+    pattern_cost_ += bin_type.pattern_cost;
 
     // Check bin type usage order ('BinPacking' objective only): every bin
     // type used before the last used bin type must be used up entirely.
@@ -262,6 +270,8 @@ bool Solution::operator<(const Solution& solution) const
         return solution.length() - solution.item_length() < length() - item_length();
     } case Objective::Knapsack: {
         return strictly_greater_profit(solution.profit(), profit());
+    } case Objective::KnapsackWithLeftovers: {
+        return strictly_greater_profit(solution.profit_with_leftovers(), profit_with_leftovers());
     } case Objective::Feasibility: {
         return strictly_greater_profit(solution.profit(), profit());
     } case Objective::VariableSizedBinPacking: {
@@ -270,6 +280,9 @@ bool Solution::operator<(const Solution& solution) const
         // The net cost: the cost of the bins minus the refunds of their
         // leftovers (see 'Instance::leftover_refund').
         return strictly_lesser_cost(solution.net_cost(), net_cost());
+    } case Objective::VariableSizedBinPackingCuttingCost: {
+        // The cost of the bins plus the cost of the distinct patterns.
+        return strictly_lesser_cost(solution.cutting_cost(), cutting_cost());
     } default: {
         std::stringstream ss;
         ss << FUNC_SIGNATURE << ": "
@@ -334,6 +347,10 @@ nlohmann::json Solution::to_json() const
         {"BinLength", bin_length()},
         {"BinCost", cost()},
         {"NetCost", net_cost()},
+        {"ProfitWithLeftovers", profit_with_leftovers()},
+        {"NumberOfDifferentBins", number_of_different_bins()},
+        {"PatternCost", pattern_cost()},
+        {"CuttingCost", cutting_cost()},
         {"Waste", waste()},
         {"WastePercentage", waste_percentage()},
         {"FullWaste", full_waste()},
@@ -354,6 +371,17 @@ void Solution::format(
             << "Bin length:       " << optimizationtools::Ratio<BinPos>(bin_length(), instance().bin_length()) << std::endl
             << "Bin cost:         " << cost() << std::endl
             << "Net cost:         " << net_cost() << std::endl
+            ;
+        if (instance().objective() == Objective::KnapsackWithLeftovers)
+            os << "Profit w/ left.:  " << profit_with_leftovers() << std::endl;
+        if (instance().objective() == Objective::VariableSizedBinPackingCuttingCost) {
+            os
+                << "Diff. bins:       " << number_of_different_bins() << std::endl
+                << "Pattern cost:     " << pattern_cost() << std::endl
+                << "Cutting cost:     " << cutting_cost() << std::endl
+                ;
+        }
+        os
             << "Waste:            " << waste() << std::endl
             << "Waste (%):        " << 100 * waste_percentage() << std::endl
             << "Full waste:       " << full_waste() << std::endl

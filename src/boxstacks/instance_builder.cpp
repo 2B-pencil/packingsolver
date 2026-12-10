@@ -521,6 +521,13 @@ void InstanceBuilder::set_item_type_nesting_height(
                 "instance_.item_types_.size(): " + std::to_string(instance_.item_types_.size()) + ".");
     }
 
+    if (nesting_height < 0) {
+        throw std::invalid_argument(
+                FUNC_SIGNATURE + ": "
+                "'nesting_height' must be >= 0; "
+                "nesting_height: " + std::to_string(nesting_height) + ".");
+    }
+
     instance_.item_types_[item_type_id].nesting_height = nesting_height;
 }
 
@@ -1267,6 +1274,13 @@ void InstanceBuilder::resolve_item_types_unlimited_copies()
 
 Instance InstanceBuilder::build()
 {
+    if (instance_.objective() == Objective::VariableSizedBinPackingCuttingCost) {
+        throw std::invalid_argument(
+                FUNC_SIGNATURE + ": "
+                "the objective 'VariableSizedBinPackingCuttingCost' is not "
+                "available for the problem type 'boxstacks'.");
+    }
+
     // Unlimited copies of the item types.
     resolve_item_types_unlimited_copies();
 

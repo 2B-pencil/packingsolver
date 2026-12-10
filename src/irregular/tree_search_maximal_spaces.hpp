@@ -7,10 +7,12 @@
 #include "irregular/shape_simplification.hpp"
 
 #include "algorithms/item_copies_hash.hpp"
+#include "algorithms/invalid_blocks.hpp"
 
 #include "optimizationtools/utils/utils.hpp"
 #include "optimizationtools/utils/timer.hpp"
 
+#include <functional>
 #include <sstream>
 
 namespace packingsolver
@@ -149,6 +151,12 @@ public:
          * resources.
          */
         std::vector<double> resource_consumption;
+
+        /**
+         * Ids of the resources of the bin type consumed by the item types of
+         * the block, sorted (see 'compute_resource_ids').
+         */
+        std::vector<ResourceId> resource_ids;
     };
 
     struct Insertion
@@ -530,6 +538,23 @@ public:
     /** Complete the node greedily and convert it into a solution. */
     Solution to_solution(const std::shared_ptr<Node>& node) const;
 
+    /**
+     * Set the function called with each new best solution that the
+     * branching scheme sees, and a label describing where it was found.
+     *
+     * Besides the nodes of the search, the branching scheme sees solutions
+     * which are not nodes of the search: the nodes obtained by inserting
+     * the blocks slid in the selected empty space of a node when generating
+     * its insertions, and the greedy completions of the nodes. For the
+     * 'Knapsack' and 'Feasibility' objectives, they are all passed to this
+     * function when they are better than the best solution seen so far.
+     */
+    void set_new_solution_callback(
+            const std::function<void(const Solution&, const std::string&)>& new_solution_callback)
+    {
+        new_solution_callback_ = new_solution_callback;
+    }
+
 private:
 
     /*
@@ -598,6 +623,12 @@ private:
      */
     std::vector<bool> copy_dependent_resource_consumptions_;
 
+    /** True iff the bin type has a resource which is not penalized. */
+    bool has_hard_resources_ = false;
+
+    /** Blocks which become invalid after an insertion; see 'apply_insertion'. */
+    mutable InvalidBlocks invalid_blocks_;
+
     /** Buffer of 'insertion_resource_consumption'. */
     mutable std::vector<double> insertion_resource_consumption_;
 
@@ -614,6 +645,15 @@ private:
     AxisAlignedBoundingBox fixed_items_aabb_;
 
     mutable NodeId node_id_ = 0;
+
+    /**
+     * Profit of the best solution seen by the branching scheme (see
+     * 'report_solution'). The root, with no item, is a solution of profit 0.
+     */
+    mutable Profit best_profit_ = 0;
+
+    /** See 'set_new_solution_callback'. */
+    std::function<void(const Solution&, const std::string&)> new_solution_callback_;
 
     /*
      * Private methods
@@ -740,6 +780,18 @@ private:
 
     /** Complete a node greedily. */
     void complete_greedily(Node& node) const;
+
+    /** Convert 'node' into a solution, without completing it. */
+    Solution node_to_solution(const Node& node) const;
+
+    /**
+     * For the 'Knapsack' and 'Feasibility' objectives, if 'node' is better
+     * than the best solution seen so far, make it the best one and pass it
+     * to the new solution callback (see 'set_new_solution_callback').
+     */
+    void report_solution(
+            const Node& node,
+            const std::string& label) const;
 
     /**
      * Return 'true' iff the greedy completion of 'node_1' is strictly better

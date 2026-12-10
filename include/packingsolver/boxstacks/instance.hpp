@@ -254,7 +254,8 @@ struct ItemType
     /**
      * Nesting height.
      *
-     * Extra height to add when the item is packed above another item.
+     * Height to remove when the item is packed above another item. It must
+     * be non-negative.
      */
     Length nesting_height = 0;
 
@@ -370,6 +371,13 @@ struct BinType
 
     /** Cost of the bin type. */
     Profit cost;
+
+    /**
+     * Cost of each pattern cut from this bin type, for the
+     * 'VariableSizedBinPackingCuttingCost' objective. Not supported yet by
+     * this problem type: always 0.
+     */
+    Profit pattern_cost = 0;
 
     /** Maximum number of copies of the bin type. */
     BinPos copies;

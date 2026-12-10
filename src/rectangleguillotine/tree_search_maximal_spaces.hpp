@@ -280,9 +280,46 @@ public:
             const std::shared_ptr<Node>& node_1,
             const std::shared_ptr<Node>& node_2) const;
 
+    /**
+     * For the 'Knapsack' objective, return 'true' iff no completion of
+     * 'node_1' is better than 'node_2' or reaches the knapsack cutoff (see
+     * 'knapsack_cutoff').
+     */
     bool bound(
             const std::shared_ptr<Node>& node_1,
             const std::shared_ptr<Node>& node_2) const;
+
+    /**
+     * Upper bound on the profit of the completions of 'node', for the
+     * 'Knapsack' objective.
+     *
+     * The empty spaces of a node are disjoint: the items of a completion
+     * cover at most the sum of their usable areas (see 'usable_area'). The
+     * bound is the profit of 'node' plus the fractional knapsack of the
+     * remaining copies of the item types of positive profit which fit in
+     * some empty space, in this capacity.
+     */
+    Profit upper_bound(const Node& node) const;
+
+    /** Get the knapsack cutoff. */
+    Profit knapsack_cutoff() const { return knapsack_cutoff_; }
+
+    /**
+     * Set the function called with each new best solution that the
+     * branching scheme sees, and a label describing where it was found.
+     *
+     * Besides the nodes of the search, the branching scheme sees solutions
+     * which are not nodes of the search: the nodes obtained by inserting
+     * each block in the selected space of a node when generating its
+     * insertions, and the greedy completions of the nodes. They are all
+     * passed to this function when they are better than the best solution
+     * seen so far.
+     */
+    void set_new_solution_callback(
+            const std::function<void(const Solution&, const std::string&)>& new_solution_callback)
+    {
+        new_solution_callback_ = new_solution_callback;
+    }
 
     bool equals(
             const std::shared_ptr<Node>&,
@@ -338,6 +375,7 @@ public:
         return ss.str();
     }
 
+    /** Convert the greedy completion of 'node' into a solution. */
     Solution to_solution(const std::shared_ptr<Node>& node) const;
 
     inline bool operator()(
@@ -369,6 +407,29 @@ private:
     std::vector<Length> max_reachable_widths_;
     std::vector<Length> max_reachable_heights_;
 
+    /**
+     * Item types of positive profit, sorted by decreasing profit per unit of
+     * area (see 'upper_bound').
+     */
+    std::vector<ItemTypeId> item_type_ids_by_efficiency_;
+
+    /**
+     * Knapsack cutoff: the completions of a node which can't reach it are
+     * pruned. Initialized with the knapsack cutoff of the instance (see
+     * 'Instance::knapsack_cutoff'), and raised with the profits of the new
+     * best solutions (see 'report_solution').
+     */
+    mutable Profit knapsack_cutoff_ = -std::numeric_limits<Profit>::infinity();
+
+    /**
+     * Profit of the best solution seen by the branching scheme (see
+     * 'report_solution'). The root, with no item, is a solution of profit 0.
+     */
+    mutable Profit best_profit_ = 0;
+
+    /** See 'set_new_solution_callback'. */
+    std::function<void(const Solution&, const std::string&)> new_solution_callback_;
+
     mutable NodeId node_id_ = 0;
     mutable std::vector<Insertion> insertions_;
 
@@ -383,6 +444,32 @@ private:
 
     /** Buffer of 'insertion_resource_consumption'. */
     mutable std::vector<double> insertion_resource_consumption_;
+
+    /**
+     * For each block of the bin type, an upper bound of the guide of its
+     * insertions (see 'insertion_guide'), wherever it is inserted. Empty if
+     * the guide has no such bound: without 'Parameters::use_loss_factor',
+     * with non-positive exponents, or with negative resource penalties.
+     *
+     * The greedy skips the blocks whose bound doesn't exceed the guide of the
+     * best insertion found so far, without computing their guide: they can't
+     * be better.
+     */
+    std::vector<double> guide_upper_bounds_;
+
+    /**
+     * For each item type, the blocks of the bin type which contain copies of
+     * it, as pairs (number of copies, block id), by decreasing number of
+     * copies.
+     *
+     * Used by 'apply_insertion' to find the blocks which become invalid: the
+     * ones with more copies of an item type of the inserted block than its
+     * remaining copies.
+     */
+    std::vector<std::vector<std::pair<ItemPos, ItemPos>>> item_type_blocks_;
+
+    /** Buffer of 'apply_insertion': 1 for the blocks which became invalid. */
+    mutable std::vector<uint8_t> invalid_blocks_;
 
     /**
      * Consumption of each resource of the bin type by the items of 'block'
@@ -455,6 +542,18 @@ private:
             const EmptySpace& space,
             const Block& block,
             bool vertical_first) const;
+
+    /** Convert 'node' into a solution, without completing it. */
+    Solution node_to_solution(const Node& node) const;
+
+    /**
+     * If 'node' is better than the best solution seen so far, make it the
+     * best one: raise the knapsack cutoff to its profit and pass it to the
+     * new solution callback (see 'set_new_solution_callback').
+     */
+    void report_solution(
+            const Node& node,
+            const std::string& label) const;
 
     /** Index of the URS with smallest area in node.empty_spaces. */
     ItemPos find_best_space(const Node& node) const;

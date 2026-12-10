@@ -2,11 +2,13 @@
 
 #include "packingsolver/onedimensional/algorithm_formatter.hpp"
 #include "packingsolver/onedimensional/instance_builder.hpp"
-#include "onedimensional/solution_builder.hpp"
+#include "packingsolver/onedimensional/post_process.hpp"
+#include "packingsolver/onedimensional/solution_builder.hpp"
 #include "onedimensional/tree_search.hpp"
 #include "onedimensional/milp_assignment.hpp"
 #include "onedimensional/dual_feasible_functions.hpp"
 #include "onedimensional/dynamic_programming.hpp"
+#include "onedimensional/knapsack_with_leftovers.hpp"
 #include "onedimensional/trivial_bound.hpp"
 #include "algorithms/dichotomic_search.hpp"
 #include "algorithms/sequential_value_correction.hpp"
@@ -20,6 +22,47 @@ using packingsolver::onedimensional::Output;
 
 namespace
 {
+
+/**
+ * Report a solution found by an algorithm which may return identical bins
+ * separately (one bin at a time, for example).
+ *
+ * For the 'VariableSizedBinPackingCuttingCost' objective, each different bin
+ * of a solution is a pattern (see 'Solution::pattern_cost'): the identical
+ * bins are grouped before the solution is reported. For the other objectives,
+ * the solution is reported unchanged.
+ */
+void update_solution_with_grouped_bins(
+        AlgorithmFormatter& algorithm_formatter,
+        const Solution& solution,
+        const std::string& s)
+{
+    if (solution.instance().objective() != Objective::VariableSizedBinPackingCuttingCost) {
+        algorithm_formatter.update_solution(solution, s);
+        return;
+    }
+    GroupIdenticalBinsOutput gib_output = group_identical_bins(solution);
+    algorithm_formatter.update_solution(gib_output.solution_pool.best(), s);
+}
+
+/**
+ * Return 'true' iff some item types of the instance have optional copies
+ * ('copies_min' < 'copies'): an allowed over-production, for the
+ * 'VariableSizedBinPackingCuttingCost' objective.
+ */
+bool has_optional_item_copies(const Instance& instance)
+{
+    if (is_knapsack(instance.objective()))
+        return false;
+    for (ItemTypeId item_type_id = 0;
+            item_type_id < instance.number_of_item_types();
+            ++item_type_id) {
+        const ItemType& item_type = instance.item_type(item_type_id);
+        if (item_type.copies_min < item_type.copies)
+            return true;
+    }
+    return false;
+}
 
 /**
  * Return true iff the instance has constraints other than the lengths: item
@@ -122,7 +165,7 @@ void optimize_dynamic_programming(
     dp_parameters.new_solution_callback = [&algorithm_formatter](
             const onedimensional::Output& dp_output)
     {
-        algorithm_formatter.update_solution(dp_output.solution_pool.best(), "DP " + dp_output.solution_pool.best_label());
+        update_solution_with_grouped_bins(algorithm_formatter, dp_output.solution_pool.best(), "DP " + dp_output.solution_pool.best_label());
         algorithm_formatter.update_bounds(dp_output);
     };
     dynamic_programming(instance, dp_parameters);
@@ -144,82 +187,10 @@ void optimize_tree_search(
     ts_parameters.new_solution_callback = [&algorithm_formatter](
             const onedimensional::Output& ts_output)
     {
-        algorithm_formatter.update_solution(ts_output.solution_pool.best(), "TS " + ts_output.solution_pool.best_label());
+        update_solution_with_grouped_bins(algorithm_formatter, ts_output.solution_pool.best(), "TS " + ts_output.solution_pool.best_label());
         algorithm_formatter.update_bounds(ts_output);
     };
     tree_search(instance, ts_parameters);
-}
-
-void optimize_sequential_single_knapsack(
-        const Instance& instance,
-        const OptimizeParameters& parameters,
-        AlgorithmFormatter& algorithm_formatter)
-{
-    for (Counter iteration = 0, queue_size = 1;; ++iteration) {
-
-        if (parameters.optimization_mode != OptimizationMode::Anytime
-                && parameters.optimization_mode != OptimizationMode::Exact)
-            queue_size = parameters.not_anytime_sequential_single_knapsack_subproblem_tree_search_queue_size;
-
-        SequentialValueCorrectionFunction<Instance, Solution> kp_solve
-            = [&algorithm_formatter, &parameters, &queue_size](const Instance& kp_instance)
-            {
-                OptimizeParameters kp_parameters;
-                kp_parameters.verbosity_level = 0;
-                kp_parameters.timer = parameters.timer;
-                kp_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
-                kp_parameters.optimization_mode
-                    = (parameters.optimization_mode == OptimizationMode::NotAnytimeSequential)?
-                    OptimizationMode::NotAnytimeSequential:
-                    OptimizationMode::NotAnytimeDeterministic;
-                kp_parameters.not_anytime_tree_search_queue_size = queue_size;
-                kp_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
-                kp_parameters.dynamic_programming_subset_sum_maximum_size
-                    = parameters.dynamic_programming_subset_sum_maximum_size;
-                kp_parameters.dynamic_programming_knapsack_maximum_number_of_states
-                    = parameters.dynamic_programming_knapsack_maximum_number_of_states;
-                auto kp_output = optimize(kp_instance, kp_parameters);
-                return kp_output.solution_pool;
-            };
-        SequentialValueCorrectionParameters<Instance, Solution, onedimensional::Output> svc_parameters;
-        svc_parameters.verbosity_level = 0;
-        svc_parameters.timer = parameters.timer;
-        svc_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
-        svc_parameters.restrict_bin_types
-            = parameters.sequential_value_correction_restrict_bin_types;
-        svc_parameters.scarce_item_types_profit_factor_exponent
-            = parameters.sequential_value_correction_scarce_item_types_profit_factor_exponent;
-        svc_parameters.maximum_number_of_iterations = 1;
-        // No later iteration to adjust profits away from this initial
-        // value - see 'SequentialValueCorrectionParameters::
-        // initial_profit_exponent''s own doc comment.
-        svc_parameters.initial_profit_exponent = 1.0;
-        svc_parameters.new_solution_callback = [
-            &algorithm_formatter, iteration](
-                    const onedimensional::Output& ps_output)
-            {
-                const SequentialValueCorrectionOutput<Instance, Solution, onedimensional::Output>& pssvc_output
-                    = static_cast<const SequentialValueCorrectionOutput<Instance, Solution, onedimensional::Output>&>(ps_output);
-                std::stringstream ss;
-                ss << "SSK it " << iteration;
-                algorithm_formatter.update_solution(pssvc_output.solution_pool.best(), ss.str());
-            };
-        sequential_value_correction<Instance, InstanceBuilder, Solution, AlgorithmFormatter, onedimensional::Output>(instance, kp_solve, svc_parameters);
-
-        // Check end.
-        if (algorithm_formatter.end_boolean())
-            break;
-        if (parameters.timer.needs_to_end())
-            break;
-
-        if (parameters.optimization_mode != OptimizationMode::Anytime
-                && parameters.optimization_mode != OptimizationMode::Exact)
-            break;
-
-        queue_size = std::max(
-                queue_size + 1,
-                (NodeId)(queue_size * 2));
-    }
 }
 
 void optimize_sequential_value_correction(
@@ -227,8 +198,18 @@ void optimize_sequential_value_correction(
         const OptimizeParameters& parameters,
         AlgorithmFormatter& algorithm_formatter)
 {
-    SequentialValueCorrectionFunction<Instance, Solution> kp_solve
-        = [&algorithm_formatter, &parameters](const Instance& kp_instance)
+    bool anytime = (parameters.optimization_mode == OptimizationMode::Anytime
+            || parameters.optimization_mode == OptimizationMode::Exact);
+    // In anytime mode, the queue sizes of the subproblems start at 1 and
+    // double each time correcting the profits can't improve the solution
+    // anymore.
+    NodeId queue_size = 1;
+    if (!anytime) {
+        queue_size = parameters.not_anytime_sequential_value_correction_subproblem_tree_search_queue_size;
+    }
+
+    SequentialValueCorrectionFunction<Instance, onedimensional::Output> kp_solve
+        = [&algorithm_formatter, &parameters, &queue_size](const Instance& kp_instance)
         {
             OptimizeParameters kp_parameters;
             kp_parameters.verbosity_level = 0;
@@ -238,15 +219,14 @@ void optimize_sequential_value_correction(
                 = (parameters.optimization_mode == OptimizationMode::NotAnytimeSequential)?
                 OptimizationMode::NotAnytimeSequential:
                 OptimizationMode::NotAnytimeDeterministic;
-            kp_parameters.not_anytime_tree_search_queue_size
-                = parameters.sequential_value_correction_subproblem_tree_search_queue_size;
+            kp_parameters.not_anytime_tree_search_queue_size = queue_size;
             kp_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
             kp_parameters.dynamic_programming_subset_sum_maximum_size
                 = parameters.dynamic_programming_subset_sum_maximum_size;
             kp_parameters.dynamic_programming_knapsack_maximum_number_of_states
                 = parameters.dynamic_programming_knapsack_maximum_number_of_states;
             auto kp_output = optimize(kp_instance, kp_parameters);
-            return kp_output.solution_pool;
+            return kp_output;
         };
     SequentialValueCorrectionParameters<Instance, Solution, onedimensional::Output> svc_parameters;
     svc_parameters.verbosity_level = 0;
@@ -256,17 +236,33 @@ void optimize_sequential_value_correction(
         = parameters.sequential_value_correction_restrict_bin_types;
     svc_parameters.scarce_item_types_profit_factor_exponent
         = parameters.sequential_value_correction_scarce_item_types_profit_factor_exponent;
-    svc_parameters.initial_profit_exponent = 1.1;
-    if (parameters.optimization_mode != OptimizationMode::Anytime
-            && parameters.optimization_mode != OptimizationMode::Exact)
-        svc_parameters.maximum_number_of_iterations = parameters.not_anytime_sequential_value_correction_number_of_iterations;
-    svc_parameters.new_solution_callback = [&algorithm_formatter](
+    svc_parameters.initial_profit_relative_space_factor
+        = parameters.sequential_value_correction_initial_profit_relative_space_factor;
+    svc_parameters.minimum_fill_rate_spread
+        = parameters.sequential_value_correction_minimum_fill_rate_spread;
+    svc_parameters.maximum_number_of_iterations_without_improvement
+        = parameters.sequential_value_correction_maximum_number_of_iterations_without_improvement;
+    if (anytime) {
+        svc_parameters.increase_subproblem_effort = [&queue_size]()
+            {
+                queue_size = std::max(
+                        queue_size + 1,
+                        (NodeId)(queue_size * 2));
+                return true;
+            };
+    } else {
+        svc_parameters.maximum_number_of_iterations
+            = parameters.not_anytime_sequential_value_correction_number_of_iterations;
+        // Stopping only ends the search, it doesn't increase the effort.
+        svc_parameters.maximum_number_of_iterations_without_improvement = -1;
+    }
+    svc_parameters.new_solution_callback = [&algorithm_formatter, &queue_size](
             const onedimensional::Output& ps_output)
     {
         const SequentialValueCorrectionOutput<Instance, Solution, onedimensional::Output>& pssvc_output
             = static_cast<const SequentialValueCorrectionOutput<Instance, Solution, onedimensional::Output>&>(ps_output);
         std::stringstream ss;
-        ss << "SVC it " << pssvc_output.number_of_iterations;
+        ss << "SVC q " << queue_size << " it " << pssvc_output.number_of_iterations;
         algorithm_formatter.update_solution(pssvc_output.solution_pool.best(), ss.str());
     };
     sequential_value_correction<Instance, InstanceBuilder, Solution, AlgorithmFormatter, onedimensional::Output>(instance, kp_solve, svc_parameters);
@@ -320,7 +316,7 @@ void optimize_dichotomic_search(
                 std::stringstream ss;
                 ss << "DS q " << queue_size
                     << " w " << psds_output.waste_percentage;
-                algorithm_formatter.update_solution(psds_output.solution_pool.best(), ss.str());
+                update_solution_with_grouped_bins(algorithm_formatter, psds_output.solution_pool.best(), ss.str());
             };
         auto ds_output = dichotomic_search<Instance, InstanceBuilder, Solution, AlgorithmFormatter, onedimensional::Output>(instance, bpp_solve, ds_parameters);
 
@@ -341,6 +337,38 @@ void optimize_dichotomic_search(
     }
 }
 
+void optimize_knapsack_with_leftovers(
+        const Instance& instance,
+        const OptimizeParameters& parameters,
+        AlgorithmFormatter& algorithm_formatter)
+{
+    KnapsackWithLeftoversParameters kpl_parameters;
+    kpl_parameters.verbosity_level = 0;
+    kpl_parameters.timer = parameters.timer;
+    kpl_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
+    kpl_parameters.knapsack_parameters.optimization_mode
+        = (parameters.optimization_mode == OptimizationMode::NotAnytimeSequential)?
+        OptimizationMode::NotAnytimeSequential:
+        OptimizationMode::NotAnytimeDeterministic;
+    kpl_parameters.knapsack_parameters.not_anytime_tree_search_queue_size
+        = parameters.not_anytime_tree_search_queue_size;
+    kpl_parameters.knapsack_parameters.linear_programming_solver_name
+        = parameters.linear_programming_solver_name;
+    kpl_parameters.knapsack_parameters.dynamic_programming_subset_sum_maximum_size
+        = parameters.dynamic_programming_subset_sum_maximum_size;
+    kpl_parameters.knapsack_parameters.dynamic_programming_knapsack_maximum_number_of_states
+        = parameters.dynamic_programming_knapsack_maximum_number_of_states;
+    kpl_parameters.new_solution_callback = [&algorithm_formatter](
+            const onedimensional::Output& kpl_output)
+    {
+        algorithm_formatter.update_solution(kpl_output.solution_pool.best(), "KPL " + kpl_output.solution_pool.best_label());
+        algorithm_formatter.update_bounds(kpl_output);
+    };
+    auto kpl_output = knapsack_with_leftovers(instance, kpl_parameters);
+    algorithm_formatter.update_solution(kpl_output.solution_pool.best(), "KPL");
+    algorithm_formatter.update_bounds(kpl_output);
+}
+
 void optimize_column_generation(
         const Instance& instance,
         const OptimizeParameters& parameters,
@@ -348,7 +376,7 @@ void optimize_column_generation(
         BinPos lower_bound)
 {
     ColumnGenerationPricingFunction<Instance, InstanceBuilder, Solution, onedimensional::Output> pricing_function
-        = [&parameters](const Instance& kp_instance, PricingType)
+        = [&instance, &parameters](const Instance& kp_instance, PricingType)
         {
             OptimizeParameters kp_parameters;
             kp_parameters.verbosity_level = 0;
@@ -364,7 +392,39 @@ void optimize_column_generation(
                 = parameters.dynamic_programming_subset_sum_maximum_size;
             kp_parameters.dynamic_programming_knapsack_maximum_number_of_states
                 = parameters.dynamic_programming_knapsack_maximum_number_of_states;
-            return optimize(kp_instance, kp_parameters);
+            if (instance.objective() != Objective::VariableSizedBinPackingWithLeftovers)
+                return optimize(kp_instance, kp_parameters);
+
+            // For the 'VariableSizedBinPackingWithLeftovers' objective, the
+            // columns are valued by their net cost (see 'solve_pricing' in
+            // 'algorithms/column_generation.hpp'): the reduced cost of a
+            // column is the cost of its bin minus the refund of its leftover
+            // minus the profit (dual) of its items. So the pricing
+            // subproblem maximizes the profit of the items plus the refund
+            // of the leftover: 'KnapsackWithLeftovers' objective, with the
+            // leftovers valued like in the original instance, and the cost
+            // of the bin scaled like the profits of the items.
+            double multiplier_cost = largest_power_of_two_lesser_or_equal(instance.largest_bin_cost());
+            InstanceBuilder kpl_instance_builder;
+            kpl_instance_builder.set_objective(Objective::KnapsackWithLeftovers);
+            kpl_instance_builder.set_parameters(kp_instance.parameters());
+            kpl_instance_builder.set_original_instance(kp_instance);
+            BinTypeId kpl_bin_type_id = kpl_instance_builder.add_bin_type_from_original_instance(0);
+            kpl_instance_builder.set_bin_type_copies(kpl_bin_type_id, 1);
+            kpl_instance_builder.set_bin_type_copies_min(kpl_bin_type_id, 0);
+            kpl_instance_builder.set_bin_type_cost(
+                    kpl_bin_type_id,
+                    kp_instance.bin_type(0).cost / multiplier_cost);
+            kpl_instance_builder.set_leftover_value_factor(instance.leftover_value_factor());
+            kpl_instance_builder.set_knapsack_cutoff(kp_instance.knapsack_cutoff());
+            kpl_instance_builder.set_knapsack_goal(kp_instance.knapsack_goal());
+            for (ItemTypeId item_type_id = 0;
+                    item_type_id < kp_instance.number_of_item_types();
+                    ++item_type_id) {
+                kpl_instance_builder.add_item_type_from_original_instance(item_type_id);
+            }
+            Instance kpl_instance = kpl_instance_builder.build();
+            return optimize(kpl_instance, kp_parameters);
         };
 
     ColumnGenerationParameters<Instance, Solution, onedimensional::Output> cg_parameters;
@@ -410,7 +470,7 @@ void optimize_column_generation(
     cg_parameters.new_solution_callback = [&algorithm_formatter](
             const onedimensional::Output& ps_output)
     {
-        algorithm_formatter.update_solution(ps_output.solution_pool.best(), "CG " + ps_output.solution_pool.best_label());
+        update_solution_with_grouped_bins(algorithm_formatter, ps_output.solution_pool.best(), "CG " + ps_output.solution_pool.best_label());
         algorithm_formatter.update_bounds(ps_output);
     };
     column_generation<Instance, InstanceBuilder, Solution, AlgorithmFormatter, onedimensional::Output>(
@@ -434,7 +494,7 @@ void optimize_milp_assignment(
     ma_parameters.new_solution_callback = [&algorithm_formatter](
             const onedimensional::Output& ps_output)
     {
-        algorithm_formatter.update_solution(ps_output.solution_pool.best(), "MA " + ps_output.solution_pool.best_label());
+        update_solution_with_grouped_bins(algorithm_formatter, ps_output.solution_pool.best(), "MA " + ps_output.solution_pool.best_label());
         algorithm_formatter.update_bounds(ps_output);
     };
     milp_assignment(instance, ma_parameters, lower_bound);
@@ -450,18 +510,87 @@ void optimize_item_types_fit(
         const Instance& instance,
         AlgorithmFormatter& algorithm_formatter)
 {
-    if (instance.objective() == Objective::Knapsack)
+    if (is_knapsack(instance.objective()))
         return;
     for (ItemTypeId item_type_id = 0;
             item_type_id < instance.number_of_item_types();
             ++item_type_id) {
-        if (instance.item_type(item_type_id).copies == 0)
+        // An item type with no mandatory copy can be left out.
+        if (instance.item_type(item_type_id).copies_min == 0)
             continue;
         if (!instance.fits_some_bin(item_type_id)) {
             algorithm_formatter.update_is_proven_infeasible();
             return;
         }
     }
+}
+
+/**
+ * Build the instance without item-item minimum spacing equivalent to an
+ * instance with item-item minimum spacing.
+ *
+ * In a bin of an instance with item-item minimum spacing 's', each item
+ * occupies its length plus 's' minus its nesting length, except the first
+ * one, which occupies its length. So adding 's' to the length of the items
+ * and of the bins gives an equivalent instance without spacing, in which
+ * the items and the bins end 's' after the ones of the original instance.
+ * Thus, the leftovers have the same lengths; their refunds are kept with
+ * 'BinType::leftover_refund_length_offset'.
+ */
+Instance build_instance_without_spacing(const Instance& instance)
+{
+    Length spacing = instance.item_item_minimum_spacing();
+    InstanceBuilder instance_builder;
+    instance_builder.set_objective(instance.objective());
+    onedimensional::Parameters parameters = instance.parameters();
+    parameters.item_item_minimum_spacing = 0;
+    instance_builder.set_parameters(parameters);
+    instance_builder.set_original_instance(instance);
+    instance_builder.set_bin_packing_goal(instance.bin_packing_goal());
+    instance_builder.set_knapsack_goal(instance.knapsack_goal());
+    instance_builder.set_knapsack_cutoff(instance.knapsack_cutoff());
+    instance_builder.set_variable_sized_bin_packing_goal(instance.variable_sized_bin_packing_goal());
+    instance_builder.set_leftover_value_factor(instance.leftover_value_factor());
+    for (BinTypeId bin_type_id = 0;
+            bin_type_id < instance.number_of_bin_types();
+            ++bin_type_id) {
+        const BinType& bin_type = instance.bin_type(bin_type_id);
+        BinTypeId new_bin_type_id = instance_builder.add_bin_type_from_original_instance(bin_type_id);
+        instance_builder.set_bin_type_length(new_bin_type_id, bin_type.length + spacing);
+        instance_builder.set_bin_type_leftover_refund_length_offset(
+                new_bin_type_id,
+                bin_type.leftover_refund_length_offset + spacing);
+    }
+    for (ItemTypeId item_type_id = 0;
+            item_type_id < instance.number_of_item_types();
+            ++item_type_id) {
+        const ItemType& item_type = instance.item_type(item_type_id);
+        ItemTypeId new_item_type_id = instance_builder.add_item_type_from_original_instance(item_type_id);
+        instance_builder.set_item_type_length(new_item_type_id, item_type.length + spacing);
+        instance_builder.set_item_type_copies_min(new_item_type_id, item_type.copies_min);
+    }
+    return instance_builder.build();
+}
+
+/**
+ * Convert a solution of the instance built by
+ * 'build_instance_without_spacing' into the solution of the original
+ * instance with the same items, in the same order, in the same bins.
+ */
+Solution convert_solution_without_spacing(
+        const Instance& instance,
+        const Solution& solution_without_spacing)
+{
+    SolutionBuilder solution_builder(instance);
+    for (BinPos bin_pos = 0;
+            bin_pos < solution_without_spacing.number_of_different_bins();
+            ++bin_pos) {
+        const SolutionBin& bin = solution_without_spacing.bin(bin_pos);
+        BinPos new_bin_pos = solution_builder.add_bin(bin.bin_type_id, bin.copies);
+        for (const SolutionItem& item: bin.items)
+            solution_builder.add_item(new_bin_pos, item.item_type_id);
+    }
+    return solution_builder.build();
 }
 
 }
@@ -475,11 +604,52 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
     algorithm_formatter.start();
     algorithm_formatter.print_header();
 
+    // Item-item minimum spacing: solve the equivalent instance without
+    // spacing (see 'build_instance_without_spacing'), and report its
+    // solutions and bounds, which are the ones of the original instance.
+    if (instance.item_item_minimum_spacing() > 0) {
+        Instance instance_without_spacing = build_instance_without_spacing(instance);
+        auto report_output = [&instance, &algorithm_formatter](
+                const onedimensional::Output& output_without_spacing)
+            {
+                update_solution_with_grouped_bins(
+                        algorithm_formatter,
+                        convert_solution_without_spacing(
+                            instance,
+                            output_without_spacing.solution_pool.best()),
+                        output_without_spacing.solution_pool.best_label());
+                algorithm_formatter.update_bounds(output_without_spacing);
+            };
+        OptimizeParameters parameters_without_spacing = parameters;
+        parameters_without_spacing.verbosity_level = 0;
+        parameters_without_spacing.new_solution_callback = report_output;
+        Output output_without_spacing = optimize(
+                instance_without_spacing,
+                parameters_without_spacing);
+        report_output(output_without_spacing);
+        algorithm_formatter.end();
+        return output;
+    }
+
     optimize_item_types_fit(instance, algorithm_formatter);
     if (output.is_proven_infeasible) {
         algorithm_formatter.end();
         return output;
     }
+
+    // The 'KnapsackWithLeftovers' objective is only handled by its own
+    // algorithm, which solves 'Knapsack' sub-instances.
+    if (instance.objective() == Objective::KnapsackWithLeftovers) {
+        optimize_knapsack_with_leftovers(instance, parameters, algorithm_formatter);
+        algorithm_formatter.end();
+        return output;
+    }
+
+    // Over-production allowed ('copies_min' < 'copies', see
+    // 'has_optional_item_copies'): the other algorithms (reduction, bounds,
+    // heuristics) assume that every copy is packed, so only the column
+    // generation, whose demand rows have both bounds, is run.
+    bool optional_item_copies = has_optional_item_copies(instance);
 
     // Instance reduction (see 'Reduction'): applied once, upfront, wrapping
     // the whole dispatch logic below uniformly for every algorithm -
@@ -491,7 +661,7 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
     // representation. 'reduced_parameters.reduction_parameters.reduce' is
     // set to 'false' below to avoid re-running the reduction recursively on
     // the already-reduced instance.
-    if (parameters.reduction_parameters.reduce) {
+    if (parameters.reduction_parameters.reduce && !optional_item_copies) {
         ReductionParameters reduction_parameters = parameters.reduction_parameters;
         reduction_parameters.timer = parameters.timer;
         Reduction reduction(instance, reduction_parameters);
@@ -526,7 +696,8 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
         auto report_reduced_output = [&reduction, &algorithm_formatter](
                 const onedimensional::Output& reduced_output)
             {
-                algorithm_formatter.update_solution(
+                update_solution_with_grouped_bins(
+                        algorithm_formatter,
                         reduction.unreduce_solution(reduced_output.solution_pool.best()),
                         reduced_output.solution_pool.best_label());
                 onedimensional::Output translated_output(reduced_output);
@@ -558,7 +729,8 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
         return output;
     }
 
-    optimize_trivial_bound(instance, parameters, algorithm_formatter);
+    if (!optional_item_copies)
+        optimize_trivial_bound(instance, parameters, algorithm_formatter);
 
     if (instance.objective() == Objective::BinPacking
             || instance.objective() == Objective::Feasibility
@@ -603,7 +775,6 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
     ItemPos mean_number_of_items_in_bins
         = largest_bin_space(instance) / mean_item_space(instance);
     bool use_tree_search = parameters.use_tree_search;
-    bool use_sequential_single_knapsack = parameters.use_sequential_single_knapsack;
     bool use_sequential_value_correction = parameters.use_sequential_value_correction;
     bool use_dichotomic_search = parameters.use_dichotomic_search;
     bool use_column_generation = parameters.use_column_generation;
@@ -617,8 +788,14 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
         && instance.objective() != Objective::BinPackingWithLeftovers
         && has_extra_constraints(instance)
         && milp_assignment_models_all_constraints(instance);
-    if (instance.number_of_bins() <= 1) {
-        use_sequential_single_knapsack = false;
+    if (optional_item_copies) {
+        // Only the column generation supports the over-production.
+        use_tree_search = false;
+        use_sequential_value_correction = false;
+        use_dichotomic_search = false;
+        use_milp_assignment = false;
+        use_column_generation = true;
+    } else if (instance.number_of_bins() <= 1) {
         use_sequential_value_correction = false;
         use_dichotomic_search = false;
         use_column_generation = false;
@@ -634,7 +811,6 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
         use_dichotomic_search = false;
         // Automatic selection.
         if (!use_tree_search
-                && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
                 && !use_column_generation
                 && !use_milp_assignment) {
@@ -645,7 +821,7 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
                     * mean_number_of_items_in_bins) {
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                 } else {
                     use_sequential_value_correction = true;
                     use_column_generation = true;
@@ -660,7 +836,6 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
         use_dichotomic_search = false;
         // Automatic selection.
         if (!use_tree_search
-                && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
                 && !use_column_generation
                 && !use_milp_assignment) {
@@ -671,7 +846,7 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
                     * mean_number_of_items_in_bins) {
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                 } else {
                     use_sequential_value_correction = true;
                     use_column_generation = true;
@@ -699,7 +874,6 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
         use_dichotomic_search = false;
         // Automatic selection.
         if (!use_tree_search
-                && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
                 && !use_column_generation
                 && !use_milp_assignment) {
@@ -710,7 +884,7 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
                     * mean_number_of_items_in_bins) {
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                 } else {
                     use_sequential_value_correction = true;
                     if (instance.objective() == Objective::BinPacking)
@@ -725,12 +899,18 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
                     use_tree_search = true;
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                 } else {
                     use_sequential_value_correction = true;
                     if (instance.objective() == Objective::BinPacking)
                         use_column_generation = true;
                 }
+            }
+            // In 'Exact' mode, also run the column generation, whose
+            // bound is needed to prove the optimality.
+            if (parameters.optimization_mode == OptimizationMode::Exact
+                    && instance.objective() == Objective::BinPacking) {
+                use_column_generation = true;
             }
         }
     } else if (is_variable_sized_bin_packing(instance.objective())) {
@@ -745,7 +925,6 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
         }
         // Automatic selection.
         if (!use_tree_search
-                && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
                 && !use_dichotomic_search
                 && !use_column_generation
@@ -757,7 +936,7 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
                     * mean_number_of_items_in_bins) {
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                 } else {
                     use_sequential_value_correction = true;
                     use_column_generation = true;
@@ -765,7 +944,7 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
             } else {
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                     if (instance.number_of_bin_types() > 1) {
                         use_dichotomic_search = true;
                     } else {
@@ -830,19 +1009,6 @@ packingsolver::onedimensional::Output packingsolver::onedimensional::optimize(
         auto context = task_context();
         tasks.push_back([&exception_ptr, &instance, context]() {
             wrapper<decltype(&optimize_tree_search), optimize_tree_search>(
-                    exception_ptr,
-                    instance,
-                    *context.first,
-                    *context.second);
-        });
-    }
-    // Sequential single knapsack.
-    if (use_sequential_single_knapsack) {
-        exception_ptr_list.push_front(std::exception_ptr());
-        std::exception_ptr& exception_ptr = exception_ptr_list.front();
-        auto context = task_context();
-        tasks.push_back([&exception_ptr, &instance, context]() {
-            wrapper<decltype(&optimize_sequential_single_knapsack), optimize_sequential_single_knapsack>(
                     exception_ptr,
                     instance,
                     *context.first,

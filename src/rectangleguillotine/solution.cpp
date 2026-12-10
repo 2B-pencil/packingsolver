@@ -1,6 +1,6 @@
 #include "packingsolver/rectangleguillotine/solution.hpp"
 
-#include "rectangleguillotine/solution_builder.hpp"
+#include "packingsolver/rectangleguillotine/solution_builder.hpp"
 
 #include "algorithms/leftover.hpp"
 
@@ -257,8 +257,8 @@ void Solution::update_indicators(
                         < instance().parameters().minimum_waste_length)
                     || (node.t - node.b
                         < instance().parameters().minimum_waste_length)) {
-                std::cout << "minimum_waste_length_feasible_ = false" << std::endl;
-                std::cout << "bin_pos " << bin_pos << " node " << node << std::endl;
+                //std::cout << "minimum_waste_length_feasible_ = false" << std::endl;
+                //std::cout << "bin_pos " << bin_pos << " node " << node << std::endl;
                 minimum_waste_length_feasible_ = false;
             }
         }

@@ -103,6 +103,21 @@ The bin types are the same as in the previous examples, with fewer items, and no
 
 .. example-tabs:: rectangle/objective_variable_sized_bin_packing_with_leftovers
 
+Variable-sized bin packing with cutting costs
+---------------------------------------------
+
+The :code:`variable-sized-bin-packing-cutting-cost` objective accounts for the setups of the cutting machine: each distinct **pattern** has a cost. It is available for the :ref:`one-dimensional<onedimensional>` problem type.
+
+Each different bin of a solution, that is, a bin type with the items cut from it and its number of copies, is a pattern: all its copies share a single setup. The objective is to minimize the **cutting cost** of the solution: the cost of the bins which are used, plus, for each pattern, the pattern cost of its bin type (``pattern_cost``). As for the variable-sized bin packing objective, there is no constraint in the order bins are used.
+
+The cost of every bin type must be set explicitly: the default cost of a bin, its space, isn't comparable to the pattern costs.
+
+The cutting cost of a solution is given in the field ``CuttingCost`` of the output, and its number of patterns in the field ``NumberOfDifferentBins``.
+
+**Over-production.** An item type can have a minimum number of copies (``copies_min``) smaller than its number of copies (``copies``): between ``copies_min`` and ``copies`` copies are cut. Cutting a few more copies than needed often saves patterns. Only the column generation supports it.
+
+The solutions are found by the algorithms of the :code:`variable-sized-bin-packing` objective; the identical bins of their solutions are grouped into patterns.
+
 Open-dimension
 --------------
 
@@ -135,6 +150,8 @@ Knapsack
 In knapsack problems, the objective is to **maximize the value of the items packed/cut** inside **all the provided containers**.
 
 Each item has an associated profit. If no profit is provided, then the profit of an item is its space (length, area, volume).
+
+For the :ref:`one-dimensional<onedimensional>` problem type with a single bin, the :code:`knapsack-with-leftovers` objective maximizes the profit of the items packed plus the refund of the leftover of the bin, if it contains items (see :ref:`leftovers-onedimensional`). It is the objective of the pricing problems of the column generation for the :code:`variable-sized-bin-packing-with-leftovers` objective.
 
 **Example**
 

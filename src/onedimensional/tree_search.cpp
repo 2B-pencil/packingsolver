@@ -1,7 +1,7 @@
 #include "onedimensional/tree_search.hpp"
 
 #include "packingsolver/onedimensional/algorithm_formatter.hpp"
-#include "onedimensional/solution_builder.hpp"
+#include "packingsolver/onedimensional/solution_builder.hpp"
 #include "algorithms/thread_pool.hpp"
 #include "treesearchsolver/iterative_beam_search_2.hpp"
 
@@ -427,7 +427,7 @@ bool BranchingScheme::better(
         const std::shared_ptr<Node>& node_2) const
 {
     switch (instance_.objective()) {
-    case Objective::BinPacking: case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers: {
+    case Objective::BinPacking: case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers: case Objective::VariableSizedBinPackingCuttingCost: {
         if (!leaf(node_1))
             return false;
         if (!leaf(node_2))
@@ -459,7 +459,7 @@ bool BranchingScheme::bound(
         const std::shared_ptr<Node>& node_2) const
 {
     switch (instance_.objective()) {
-    case Objective::BinPacking: case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers: {
+    case Objective::BinPacking: case Objective::VariableSizedBinPacking: case Objective::VariableSizedBinPackingWithLeftovers: case Objective::VariableSizedBinPackingCuttingCost: {
         if (!leaf(node_2))
             return false;
         BinPos bin_pos = -1;

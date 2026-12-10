@@ -48,6 +48,8 @@ void packingsolver::python::bind_common(nb::module_& m)
         .value("Knapsack", Objective::Knapsack)
         .value("VariableSizedBinPacking", Objective::VariableSizedBinPacking)
         .value("VariableSizedBinPackingWithLeftovers", Objective::VariableSizedBinPackingWithLeftovers)
+        .value("VariableSizedBinPackingCuttingCost", Objective::VariableSizedBinPackingCuttingCost)
+        .value("KnapsackWithLeftovers", Objective::KnapsackWithLeftovers)
         .value("SequentialOneDimensionalRectangleSubproblem", Objective::SequentialOneDimensionalRectangleSubproblem)
         .value("Feasibility", Objective::Feasibility)
         .value("BinPackingCuttingCost", Objective::BinPackingCuttingCost);

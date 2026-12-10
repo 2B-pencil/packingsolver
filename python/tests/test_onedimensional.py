@@ -1,4 +1,5 @@
 import gc
+import io
 import math
 import os
 import re
@@ -232,6 +233,8 @@ NOT_BOUND = {
     "add_item_type_precedence": "relates two item types; kept as a builder method",
     "add_bin_type_from_original_instance": "C++ only: builds the sub-instances of the algorithms",
     "add_item_type_from_original_instance": "C++ only: builds the sub-instances of the algorithms",
+    "set_bin_type_length": "redundant with the positional 'length' argument of 'add_bin_type'",
+    "set_bin_type_leftover_refund_length_offset": "C++ only: builds the instances without item-item minimum spacing of 'optimize'",
 }
 
 
@@ -291,6 +294,41 @@ def test_instance_builder_invalid_argument():
     instance_builder = pso.InstanceBuilder()
     with pytest.raises(ValueError):
         instance_builder.add_bin_type(-1)
+
+
+def test_negative_nesting_length():
+    # 3 items of length 3 with a nesting length of -1: they need a length of
+    # 11, so they don't fit in a single bin of length 10.
+    instance_builder = pso.InstanceBuilder()
+    instance_builder.set_objective(pso.Objective.BinPacking)
+    instance_builder.add_bin_type(10, copies=3)
+    instance_builder.add_item_type(3, copies=3, nesting_length=-1)
+    instance = instance_builder.build()
+    output = pso.optimize(instance, quiet_parameters())
+    solution = output.solution
+    assert solution.feasible()
+    assert solution.number_of_bins() == 2
+
+
+def test_item_item_minimum_spacing():
+    # 3 items of length 3 and an item-item minimum spacing of 1: they need a
+    # length of 11, so they don't fit in a single bin of length 10.
+    instance_builder = pso.InstanceBuilder()
+    instance_builder.set_objective(pso.Objective.BinPacking)
+    with pytest.raises(ValueError):
+        instance_builder.set_item_item_minimum_spacing(-1)
+    instance_builder.set_item_item_minimum_spacing(1)
+    instance_builder.add_bin_type(10, copies=3)
+    instance_builder.add_item_type(3, copies=3)
+    instance = instance_builder.build()
+    assert instance.item_item_minimum_spacing() == 1
+    output = pso.optimize(instance, quiet_parameters())
+    solution = output.solution
+    assert solution.feasible()
+    assert solution.number_of_bins() == 2
+    for bin_pos in range(solution.number_of_different_bins()):
+        starts = [item.start for item in solution.bin(bin_pos).items]
+        assert starts == [0, 4][:len(starts)]
 
 
 def test_build_resets_builder():
@@ -378,6 +416,34 @@ def test_variable_sized_bin_packing_with_leftovers():
     assert output.solution.net_cost() == pytest.approx(0.75)
     assert output.solution.bin(0).leftover_value == 50 * 50
     assert not output.is_proven_optimal()
+
+
+def test_variable_sized_bin_packing_cutting_cost():
+    instance_builder = pso.InstanceBuilder()
+    instance_builder.set_objective(pso.Objective.VariableSizedBinPackingCuttingCost)
+    instance_builder.add_bin_type(10, cost=10, pattern_cost=3, copies=3)
+    instance_builder.add_item_type(5, copies=2)
+    instance_builder.add_item_type(5, copies=2)
+    instance = instance_builder.build()
+    assert instance.bin_type(0).has_explicit_cost
+    assert instance.bin_type(0).pattern_cost == 3
+    output = pso.optimize(
+            instance,
+            quiet_parameters(optimization_mode=pso.OptimizationMode.NotAnytimeSequential))
+    assert output.solution.feasible()
+    assert output.solution.number_of_bins() == 2
+    assert output.solution.pattern_cost() == 3 * output.solution.number_of_different_bins()
+    assert output.solution.cutting_cost() == pytest.approx(
+            20 + 3 * output.solution.number_of_different_bins())
+
+
+def test_variable_sized_bin_packing_cutting_cost_requires_explicit_costs():
+    instance_builder = pso.InstanceBuilder()
+    instance_builder.set_objective(pso.Objective.VariableSizedBinPackingCuttingCost)
+    instance_builder.add_bin_type(10, pattern_cost=3)
+    instance_builder.add_item_type(5)
+    with pytest.raises(ValueError):
+        instance_builder.build()
 
 
 def test_resources():
@@ -476,6 +542,36 @@ def test_write(tmp_path):
     certificate_path = str(tmp_path / "solution.csv")
     output.solution.write(certificate_path)
     assert os.path.getsize(certificate_path) > 0
+
+
+def test_solution_read(tmp_path):
+    """A certificate written by 'Solution.write' reads back as the same solution."""
+    instance = bin_packing_instance(5)
+    output = pso.optimize(instance, quiet_parameters())
+    certificate_path = tmp_path / "solution.csv"
+    output.solution.write(str(certificate_path))
+    for source in (str(certificate_path), certificate_path, io.StringIO(certificate_path.read_text())):
+        solution = pso.Solution.read(instance, source)
+        assert solution.feasible()
+        assert solution.number_of_bins() == output.solution.number_of_bins()
+        assert solution.to_json() == output.solution.to_json()
+        stream = io.StringIO()
+        solution.write(stream)
+        assert stream.getvalue() == certificate_path.read_text()
+
+
+def test_solution_read_keeps_the_instance_alive(tmp_path):
+    output = pso.optimize(bin_packing_instance(5), quiet_parameters())
+    certificate_path = str(tmp_path / "solution.csv")
+    output.solution.write(certificate_path)
+    solution = pso.Solution.read(bin_packing_instance(5), certificate_path)
+    gc.collect()
+    assert solution.to_json() == output.solution.to_json()
+
+
+def test_solution_read_invalid_source():
+    with pytest.raises(TypeError):
+        pso.Solution.read(bin_packing_instance(5), 0)
 
 
 def test_to_json():

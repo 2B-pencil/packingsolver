@@ -29,7 +29,11 @@ export function detailsNumber(key, label, placeholder, options = {}) {
 // Objectives optimized as variable-sized bin packing: the bin types have a
 // cost and a minimum number of copies.
 export const VARIABLE_SIZED_BIN_PACKING_OBJECTIVES = [
-    "variable-sized-bin-packing", "variable-sized-bin-packing-with-leftovers"];
+    "variable-sized-bin-packing", "variable-sized-bin-packing-with-leftovers",
+    "variable-sized-bin-packing-cutting-cost"];
+
+// Objectives for which each distinct pattern of the bins has a cost.
+export const PATTERN_COST_OBJECTIVES = ["variable-sized-bin-packing-cutting-cost"];
 
 // Objectives for which the leftovers of the bins are valued.
 export const LEFTOVER_OBJECTIVES = [
@@ -113,6 +117,10 @@ export function binColumns(problemType) {
         // The cost of the bins only matters for variable-sized bin packing.
         {...numberColumn(["cost", "Cost"], "", true), objectives: VARIABLE_SIZED_BIN_PACKING_OBJECTIVES},
     ];
+    // The cost of each distinct pattern cut from the bins.
+    if (problemType === "onedimensional")
+        columns.push({...numberColumn(["pattern_cost", "Pattern cost"], "", true), placeholder: "0",
+            objectives: PATTERN_COST_OBJECTIVES});
     if (WEIGHTS.includes(problemType))
         columns.push({...numberColumn(["maximum_weight", "Maximum weight"], "", true), placeholder: "none"});
     if (problemType === "rectangleguillotine") {
@@ -158,7 +166,7 @@ export function itemColumns(problemType) {
     }
     if (problemType === "boxstacks") {
         // Height removed when the item is stacked on another item.
-        columns.push(detailsNumber("nesting_height", "Nesting height", "0"));
+        columns.push(detailsNumber("nesting_height", "Nesting height", "0", {nonNegative: true}));
         // Maximum number of items in a stack containing this item type.
         columns.push(detailsNumber("maximum_stackability", "Maximum stackability", "unlimited", {integer: true}));
         // Maximum weight of the items stacked above the items of this type.
@@ -275,6 +283,14 @@ export const INSTANCE_PARAMETERS = {
             objectives: LEFTOVER_OBJECTIVES},
         {key: "unloading_constraint", label: "Unloading constraint", type: "select", value: "none",
             options: UNLOADING_CONSTRAINTS, structural: true},
+        // The lengths are integers in the library.
+        {key: "item_item_minimum_spacing", label: "Minimum spacing between items", type: "number",
+            placeholder: "0", wholeNumber: true},
+    ],
+    onedimensional: [
+        // The lengths are integers in the library.
+        {key: "item_item_minimum_spacing", label: "Minimum spacing between items", type: "number",
+            placeholder: "0", wholeNumber: true},
     ],
     rectangleguillotine: [
         // The costs are integers in the library.
@@ -451,6 +467,9 @@ export const OBJECTIVES = [
     ["variable-sized-bin-packing", "Variable-sized bin packing: minimize the cost of the bins"],
     ["variable-sized-bin-packing-with-leftovers",
         "Variable-sized bin packing with leftovers: minimize the cost of the bins minus the value of their leftovers"],
+    ["variable-sized-bin-packing-cutting-cost",
+        "Variable-sized bin packing with cutting costs: minimize the cost of the bins plus the cost of their distinct patterns",
+        ["onedimensional"]],
     ["bin-packing-cutting-cost", "Bin packing with cutting costs: minimize the cost of the cuts",
         ["rectangleguillotine"]],
     ["open-dimension-x", "Open dimension X: minimize the length",
@@ -709,6 +728,8 @@ function convertRow(columns, row, form) {
             // An unlimited number of copies is given by its checkbox.
             if ((column.key === "copies" || column.key === "copies_min") && number < 0)
                 throw new Error(`invalid ${column.label.toLowerCase()}: "${value}".`);
+            if (column.nonNegative && number < 0)
+                throw new Error(`invalid ${column.label.toLowerCase()}: "${value}".`);
             result[column.key] = number;
         } else if (!column.optional) {
             throw new Error(`missing ${column.label.toLowerCase()}.`);
@@ -808,6 +829,7 @@ const OBJECTIVE_SPELLINGS = Object.fromEntries([
     ["knapsack", "Knapsack", "KP"],
     ["variable-sized-bin-packing", "VariableSizedBinPacking", "VBPP"],
     ["variable-sized-bin-packing-with-leftovers", "VariableSizedBinPackingWithLeftovers", "VBPPL"],
+    ["variable-sized-bin-packing-cutting-cost", "VariableSizedBinPackingCuttingCost", "VBPPCC"],
     ["bin-packing-cutting-cost", "BinPackingCuttingCost", "BPPCC"],
 ].flatMap((spellings) => spellings.map((spelling) => [spelling, spellings[0]])));
 

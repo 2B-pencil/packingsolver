@@ -6,7 +6,7 @@
 #include "irregular/periodic_packing.hpp"
 #include "irregular/rotations.hpp"
 #include "irregular/shape_simplification.hpp"
-#include "irregular/solution_builder.hpp"
+#include "packingsolver/irregular/solution_builder.hpp"
 #include "algorithms/thread_pool.hpp"
 #include "treesearchsolver/iterative_beam_search.hpp"
 
@@ -1672,6 +1672,10 @@ std::vector<PeriodicBlock> packingsolver::irregular::compute_periodic_blocks(
                         block.item_copies);
                 if (!resource_feasible(instance, bin_type_id, {}, block.resource_consumption))
                     continue;
+                block.resource_ids = compute_resource_ids(
+                        instance,
+                        bin_type_id,
+                        block.item_copies);
                 feasible_output.push_back(std::move(block));
             }
             output = std::move(feasible_output);
@@ -1711,6 +1715,16 @@ BranchingSchemePeriodicPacking::BranchingSchemePeriodicPacking(
             packings,
             item_type_rotations,
             &parameters_.timer);
+    const BinType& blocks_bin_type = instance_.bin_type(bin_type_id);
+    for (ResourceId resource_id = 0;
+            resource_id < blocks_bin_type.number_of_resources();
+            ++resource_id) {
+        if (!blocks_bin_type.resource(resource_id).penalize)
+            has_hard_resources_ = true;
+    }
+    invalid_blocks_ = InvalidBlocks(
+            instance_.number_of_item_types(),
+            blocks_);
 
     // Approximate the obstacles by rectangles. The empty spaces span the
     // bin's full bounding box (see usable_bin_bx()/by()'s comment), which
@@ -1999,6 +2013,12 @@ double BranchingSchemePeriodicPacking::compute_relative_contact_area(
     LengthDbl tol_x = delta * block.bx;
     LengthDbl tol_y = delta * block.by;
 
+    // The contacts of an edge are counted at most once: with the tolerance,
+    // two neighbors may both be in contact with the same part of the edge.
+    // If the edge is in contact with a wall, it is in contact over its whole
+    // length; otherwise, the contact of the edge is the sum of the contacts
+    // with its neighbors, at most its length. Thus, the relative contact
+    // area is at most 1.
     LengthDbl contact = 0.0;
     LengthDbl perimeter = 2.0 * (block.bx + block.by);
 
@@ -2007,11 +2027,13 @@ double BranchingSchemePeriodicPacking::compute_relative_contact_area(
         if (info.xl_wall) {
             contact += block.by;
         } else {
+            LengthDbl edge_contact = 0.0;
             for (const SpaceContactInfo::Neighbor& n: info.xl_neighbors) {
                 LengthDbl overlap = std::min(block_yh, n.hi1) - std::max(block_yl, n.lo1);
                 if (shape::strictly_greater(overlap, 0.0))
-                    contact += overlap;
+                    edge_contact += overlap;
             }
+            contact += (std::min)(edge_contact, block.by);
         }
     }
     // Right edge of block.
@@ -2019,11 +2041,13 @@ double BranchingSchemePeriodicPacking::compute_relative_contact_area(
         if (info.xh_wall) {
             contact += block.by;
         } else {
+            LengthDbl edge_contact = 0.0;
             for (const SpaceContactInfo::Neighbor& n: info.xh_neighbors) {
                 LengthDbl overlap = std::min(block_yh, n.hi1) - std::max(block_yl, n.lo1);
                 if (shape::strictly_greater(overlap, 0.0))
-                    contact += overlap;
+                    edge_contact += overlap;
             }
+            contact += (std::min)(edge_contact, block.by);
         }
     }
     // Bottom edge of block.
@@ -2031,11 +2055,13 @@ double BranchingSchemePeriodicPacking::compute_relative_contact_area(
         if (info.yl_wall) {
             contact += block.bx;
         } else {
+            LengthDbl edge_contact = 0.0;
             for (const SpaceContactInfo::Neighbor& n: info.yl_neighbors) {
                 LengthDbl overlap = std::min(block_xh, n.hi1) - std::max(block_xl, n.lo1);
                 if (shape::strictly_greater(overlap, 0.0))
-                    contact += overlap;
+                    edge_contact += overlap;
             }
+            contact += (std::min)(edge_contact, block.bx);
         }
     }
     // Top edge of block.
@@ -2043,11 +2069,13 @@ double BranchingSchemePeriodicPacking::compute_relative_contact_area(
         if (info.yh_wall) {
             contact += block.bx;
         } else {
+            LengthDbl edge_contact = 0.0;
             for (const SpaceContactInfo::Neighbor& n: info.yh_neighbors) {
                 LengthDbl overlap = std::min(block_xh, n.hi1) - std::max(block_xl, n.lo1);
                 if (shape::strictly_greater(overlap, 0.0))
-                    contact += overlap;
+                    edge_contact += overlap;
             }
+            contact += (std::min)(edge_contact, block.bx);
         }
     }
 
@@ -2092,7 +2120,8 @@ Profit BranchingSchemePeriodicPacking::insertion_profit(
             instance_,
             instance_.bin_type_id(0),
             node.resource_consumption,
-            block.resource_consumption);
+            block.resource_consumption,
+            block.resource_ids);
 }
 
 double BranchingSchemePeriodicPacking::active_delta(const Node& node) const
@@ -2121,12 +2150,21 @@ BranchingSchemePeriodicPacking::insertions(
             LengthDbl anchor_x = best.anchor.dir_x? space.xe(): space.xs();
             LengthDbl anchor_y = best.anchor.dir_y? space.ye(): space.ys();
 
+            // Each insertion gives a solution: the parent with the block.
+            // The best one is reported (see 'report_solution').
+            Profit best_insertion_profit = -std::numeric_limits<Profit>::infinity();
+            ItemPos best_insertion_pos = -1;
             for (ItemPos block_id: parent->valid_block_ids) {
                 const PeriodicBlock& block = blocks_[block_id];
                 if (shape::strictly_greater(block.bx, space.bx)
                         || shape::strictly_greater(block.by, space.by))
                     continue;
 
+                Profit profit = parent->profit + insertion_profit(*parent, block);
+                if (profit > best_insertion_profit) {
+                    best_insertion_profit = profit;
+                    best_insertion_pos = (ItemPos)insertions_.size();
+                }
                 Insertion insertion;
                 insertion.space_id = best.space_idx;
                 insertion.block_id = block_id;
@@ -2136,6 +2174,13 @@ BranchingSchemePeriodicPacking::insertions(
                     anchor_y - block.by: anchor_y;
                 insertion.guide = compute_insertion_guide(*parent, insertion, contact_info);
                 insertions_.push_back(insertion);
+            }
+            if (best_insertion_pos != -1 && best_insertion_profit > best_profit_) {
+                Node node = *parent;
+                node.cached_insertions.clear();
+                node.next_child_pos = 0;
+                apply_insertion(node, insertions_[best_insertion_pos]);
+                report_solution(node, "insertion");
             }
         }
     }
@@ -2220,20 +2265,39 @@ void BranchingSchemePeriodicPacking::apply_insertion(
     // Update valid block ids: remove blocks that can no longer be placed.
     // The consumptions only increase: a block which exceeds the capacity of
     // a resource which is not penalized can't be placed anymore.
+    // Without resources which are not penalized, only the numbers of copies
+    // of the item types of the inserted block can make blocks invalid: these
+    // blocks are found without checking all the valid blocks (see
+    // 'InvalidBlocks').
     BinTypeId bin_type_id = instance_.bin_type_id(0);
-    for (ItemPos i = 0; i < (ItemPos)node.valid_block_ids.size(); ) {
+    if (!has_hard_resources_) {
+        for (const std::pair<ItemTypeId, ItemPos>& kv: block.item_copies) {
+            invalid_blocks_.mark_item_type(
+                    kv.first,
+                    instance_.item_type(kv.first).copies
+                    - node.item_number_of_copies[kv.first]);
+        }
+    }
+    for (ItemPos i = 0;
+            (has_hard_resources_ || invalid_blocks_.has_marked_blocks())
+            && i < (ItemPos)node.valid_block_ids.size(); ) {
         const PeriodicBlock& candidate = blocks_[node.valid_block_ids[i]];
-        bool feasible = resource_feasible(
-                instance_,
-                bin_type_id,
-                node.resource_consumption,
-                candidate.resource_consumption);
-        for (const std::pair<ItemTypeId, ItemPos>& kv: candidate.item_copies) {
-            if (!feasible)
-                break;
-            if (node.item_number_of_copies[kv.first] + kv.second
-                    > instance_.item_type(kv.first).copies) {
-                feasible = false;
+        bool feasible = true;
+        if (!has_hard_resources_) {
+            feasible = !invalid_blocks_.marked(node.valid_block_ids[i]);
+        } else {
+            feasible = resource_feasible(
+                    instance_,
+                    bin_type_id,
+                    node.resource_consumption,
+                    candidate.resource_consumption);
+            for (const std::pair<ItemTypeId, ItemPos>& kv: candidate.item_copies) {
+                if (!feasible)
+                    break;
+                if (node.item_number_of_copies[kv.first] + kv.second
+                        > instance_.item_type(kv.first).copies) {
+                    feasible = false;
+                }
             }
         }
         if (feasible) {
@@ -2243,6 +2307,7 @@ void BranchingSchemePeriodicPacking::apply_insertion(
             node.valid_block_ids.pop_back();
         }
     }
+    invalid_blocks_.clear();
 
     // Update statistics.
     node.item_area += block.item_area;
@@ -2285,7 +2350,19 @@ Profit BranchingSchemePeriodicPacking::compute_guide_greedy(const Node& node) co
             break;
         apply_insertion(greedy_node, insertion);
     }
+    report_solution(greedy_node, "greedy");
     return greedy_node.profit;
+}
+
+void BranchingSchemePeriodicPacking::report_solution(
+        const Node& node,
+        const std::string& label) const
+{
+    if (node.profit <= best_profit_)
+        return;
+    best_profit_ = node.profit;
+    if (new_solution_callback_)
+        new_solution_callback_(node_to_solution(node), label);
 }
 
 std::shared_ptr<BranchingSchemePeriodicPacking::Node>
@@ -2368,7 +2445,12 @@ Solution BranchingSchemePeriodicPacking::to_solution(
             break;
         apply_insertion(greedy_node, insertion);
     }
+    return node_to_solution(greedy_node);
+}
 
+Solution BranchingSchemePeriodicPacking::node_to_solution(
+        const Node& node) const
+{
     SolutionBuilder solution_builder(instance_);
     BinTypeId bin_type_id = instance_.bin_type_id(0);
     BinPos bin_pos = solution_builder.add_bin(bin_type_id, 1);
@@ -2377,7 +2459,7 @@ Solution BranchingSchemePeriodicPacking::to_solution(
     // frame (see bin_x_min()/bin_y_min()'s comment in the header), so all
     // that is left here is to unscale them into absolute solution coordinates.
     double scale = 1.0 / instance_.parameters().scale_value;
-    for (const Node::PlacedBlock& pb: greedy_node.placed_blocks) {
+    for (const Node::PlacedBlock& pb: node.placed_blocks) {
         const PeriodicBlock& block = blocks_[pb.block_id];
         for (const SolutionItem& solution_item: block.items) {
             Point item_bl_corner;
@@ -2549,6 +2631,16 @@ packingsolver::irregular::tree_search_periodic_packing(
         AlgorithmFormatter* scheme_algorithm_formatter = (deterministic)?
             local_algorithm_formatters[(size_t)scheme_idx].get():
             &algorithm_formatter;
+        // The solutions seen by the branching scheme which are not nodes of
+        // the search (see 'BranchingSchemePeriodicPacking::
+        // set_new_solution_callback').
+        branching_schemes[scheme_idx].set_new_solution_callback(
+                [scheme_algorithm_formatter](
+                    const Solution& solution,
+                    const std::string& label)
+                {
+                    scheme_algorithm_formatter->update_solution(solution, label);
+                });
         ibs_parameters_list[scheme_idx].new_solution_callback
             = [scheme_algorithm_formatter, &branching_schemes, scheme_idx](
                     const treesearchsolver::Output<BranchingSchemePeriodicPacking>& tss_output)

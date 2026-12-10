@@ -2,7 +2,7 @@
 
 #include "packingsolver/rectangle/algorithm_formatter.hpp"
 #include "packingsolver/rectangle/instance_builder.hpp"
-#include "rectangle/solution_builder.hpp"
+#include "packingsolver/rectangle/solution_builder.hpp"
 #include "rectangle/instance_flipper.hpp"
 #include "rectangle/onedimentional_contiguity/milp.hpp"
 #include "rectangle/onedimentional_contiguity/tree_search.hpp"
@@ -1107,6 +1107,10 @@ NoGoodCut build_lifted_cut(
     std::vector<double> solution;
 #ifdef HIGHS_FOUND
     Highs highs;
+    // A single thread: the simplex is serial, and a solve with several
+    // threads would create a thread pool each time (see
+    // 'mathoptsolverscmake::solve').
+    highs.setOptionValue("threads", 1);
     mathoptsolverscmake::reduce_printout(highs);
     mathoptsolverscmake::set_time_limit(highs, parameters.timer.remaining_time());
     mathoptsolverscmake::load(highs, model);

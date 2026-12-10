@@ -398,6 +398,7 @@ void optimize_tree_search_hypergraph(
     tsh_parameters.verbosity_level = 0;
     tsh_parameters.timer = parameters.timer;
     tsh_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
+    tsh_parameters.start_at_knapsack_goal = parameters.tree_search_hypergraph_start_at_knapsack_goal;
     if (parameters.optimization_mode != OptimizationMode::Anytime
             && parameters.optimization_mode != OptimizationMode::Exact
             && parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item >= 0) {
@@ -510,88 +511,37 @@ void request_blocks(
     instance.get_blocks(blocks_timer);
 }
 
-void optimize_sequential_single_knapsack(
-        const Instance& instance,
-        const OptimizeParameters& parameters,
-        AlgorithmFormatter& algorithm_formatter)
-{
-    request_blocks(instance, parameters, algorithm_formatter);
-    for (Counter iteration = 0, queue_size = 1;; ++iteration) {
-        NodeId queue_size_ms = queue_size;
-        if (parameters.optimization_mode != OptimizationMode::Anytime
-                && parameters.optimization_mode != OptimizationMode::Exact) {
-            queue_size = parameters.not_anytime_sequential_single_knapsack_subproblem_tree_search_queue_size;
-            queue_size_ms = parameters.not_anytime_sequential_single_knapsack_subproblem_tree_search_maximal_spaces_queue_size;
-        }
-
-        SequentialValueCorrectionFunction<Instance, Solution> kp_solve
-            = [&algorithm_formatter, &parameters, &queue_size, &queue_size_ms](const Instance& kp_instance)
-            {
-                OptimizeParameters kp_parameters;
-                kp_parameters.verbosity_level = 0;
-                kp_parameters.timer = parameters.timer;
-                kp_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
-                kp_parameters.optimization_mode
-                    = (parameters.optimization_mode == OptimizationMode::NotAnytimeSequential)?
-                    OptimizationMode::NotAnytimeSequential:
-                    OptimizationMode::NotAnytimeDeterministic;
-                kp_parameters.not_anytime_tree_search_queue_size = queue_size;
-                kp_parameters.not_anytime_tree_search_maximal_spaces_queue_size = queue_size_ms;
-                kp_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
-                kp_parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item
-                    = parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item;
-                auto kp_output = optimize(kp_instance, kp_parameters);
-                return kp_output.solution_pool;
-            };
-        SequentialValueCorrectionParameters<Instance, Solution, rectangleguillotine::Output> svc_parameters;
-        svc_parameters.verbosity_level = 0;
-        svc_parameters.timer = parameters.timer;
-        svc_parameters.timer.add_end_boolean(&algorithm_formatter.end_boolean());
-        svc_parameters.restrict_bin_types
-            = parameters.sequential_value_correction_restrict_bin_types;
-        svc_parameters.scarce_item_types_profit_factor_exponent
-            = parameters.sequential_value_correction_scarce_item_types_profit_factor_exponent;
-        svc_parameters.maximum_number_of_iterations = 1;
-        // No later iteration to adjust profits away from this initial
-        // value - see 'SequentialValueCorrectionParameters::
-        // initial_profit_exponent''s own doc comment.
-        svc_parameters.initial_profit_exponent = 1.0;
-        svc_parameters.new_solution_callback = [
-            &algorithm_formatter, iteration](
-                    const rectangleguillotine::Output& ps_output)
-            {
-                const SequentialValueCorrectionOutput<Instance, Solution, rectangleguillotine::Output>& pssvc_output
-                    = static_cast<const SequentialValueCorrectionOutput<Instance, Solution, rectangleguillotine::Output>&>(ps_output);
-                std::stringstream ss;
-                ss << "SSK it " << iteration;
-                algorithm_formatter.update_solution(pssvc_output.solution_pool.best(), ss.str());
-            };
-        sequential_value_correction<Instance, InstanceBuilder, Solution, AlgorithmFormatter, rectangleguillotine::Output>(instance, kp_solve, svc_parameters);
-
-        // Check end.
-        if (algorithm_formatter.end_boolean())
-            break;
-        if (parameters.timer.needs_to_end())
-            break;
-
-        if (parameters.optimization_mode != OptimizationMode::Anytime
-                && parameters.optimization_mode != OptimizationMode::Exact)
-            break;
-
-        queue_size = std::max(
-                queue_size + 1,
-                (NodeId)(queue_size * 2));
-    }
-}
-
 void optimize_sequential_value_correction(
         const Instance& instance,
         const OptimizeParameters& parameters,
         AlgorithmFormatter& algorithm_formatter)
 {
     request_blocks(instance, parameters, algorithm_formatter);
-    SequentialValueCorrectionFunction<Instance, Solution> kp_solve
-        = [&algorithm_formatter, &parameters](const Instance& kp_instance)
+    bool anytime = (parameters.optimization_mode == OptimizationMode::Anytime
+            || parameters.optimization_mode == OptimizationMode::Exact);
+    // In anytime mode, the effort of each algorithm of the subproblems is
+    // multiplied by a growth factor, which doubles each time correcting the
+    // profits can't improve the solution anymore: the queue sizes of the tree
+    // searches start at 1, and the efforts of the tree search hypergraph
+    // algorithms at their not-anytime values.
+    Counter growth_factor = 1;
+    NodeId queue_size = 1;
+    NodeId queue_size_ms = 1;
+    Counter tree_search_hypergraph_number_of_operations_per_item
+        = parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item;
+    Counter tree_search_hypergraph_infinite_copies_maximum_array_size
+        = parameters.not_anytime_tree_search_hypergraph_infinite_copies_maximum_array_size;
+    if (!anytime) {
+        queue_size = parameters.not_anytime_sequential_value_correction_subproblem_tree_search_queue_size;
+        queue_size_ms = parameters.not_anytime_sequential_value_correction_subproblem_tree_search_maximal_spaces_queue_size;
+    }
+
+    SequentialValueCorrectionFunction<Instance, rectangleguillotine::Output> kp_solve
+        = [&algorithm_formatter, &parameters,
+        &queue_size,
+        &queue_size_ms,
+        &tree_search_hypergraph_number_of_operations_per_item,
+        &tree_search_hypergraph_infinite_copies_maximum_array_size](const Instance& kp_instance)
         {
             OptimizeParameters kp_parameters;
             kp_parameters.verbosity_level = 0;
@@ -601,15 +551,15 @@ void optimize_sequential_value_correction(
                 = (parameters.optimization_mode == OptimizationMode::NotAnytimeSequential)?
                 OptimizationMode::NotAnytimeSequential:
                 OptimizationMode::NotAnytimeDeterministic;
-            kp_parameters.not_anytime_tree_search_queue_size
-                = parameters.sequential_value_correction_subproblem_tree_search_queue_size;
-            kp_parameters.not_anytime_tree_search_maximal_spaces_queue_size
-                = parameters.sequential_value_correction_subproblem_tree_search_maximal_spaces_queue_size;
+            kp_parameters.not_anytime_tree_search_queue_size = queue_size;
+            kp_parameters.not_anytime_tree_search_maximal_spaces_queue_size = queue_size_ms;
             kp_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
             kp_parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item
-                = parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item;
+                = tree_search_hypergraph_number_of_operations_per_item;
+            kp_parameters.not_anytime_tree_search_hypergraph_infinite_copies_maximum_array_size
+                = tree_search_hypergraph_infinite_copies_maximum_array_size;
             auto kp_output = optimize(kp_instance, kp_parameters);
-            return kp_output.solution_pool;
+            return kp_output;
         };
     SequentialValueCorrectionParameters<Instance, Solution, rectangleguillotine::Output> svc_parameters;
     svc_parameters.verbosity_level = 0;
@@ -619,17 +569,52 @@ void optimize_sequential_value_correction(
         = parameters.sequential_value_correction_restrict_bin_types;
     svc_parameters.scarce_item_types_profit_factor_exponent
         = parameters.sequential_value_correction_scarce_item_types_profit_factor_exponent;
-    svc_parameters.initial_profit_exponent = 1.1;
-    if (parameters.optimization_mode != OptimizationMode::Anytime
-            && parameters.optimization_mode != OptimizationMode::Exact)
-        svc_parameters.maximum_number_of_iterations = parameters.not_anytime_sequential_value_correction_number_of_iterations;
-    svc_parameters.new_solution_callback = [&algorithm_formatter](
+    svc_parameters.initial_profit_relative_space_factor
+        = parameters.sequential_value_correction_initial_profit_relative_space_factor;
+    svc_parameters.minimum_fill_rate_spread
+        = parameters.sequential_value_correction_minimum_fill_rate_spread;
+    svc_parameters.maximum_number_of_iterations_without_improvement
+        = parameters.sequential_value_correction_maximum_number_of_iterations_without_improvement;
+    if (anytime) {
+        svc_parameters.increase_subproblem_effort = [
+            &parameters,
+            &growth_factor,
+            &queue_size,
+            &queue_size_ms,
+            &tree_search_hypergraph_number_of_operations_per_item,
+            &tree_search_hypergraph_infinite_copies_maximum_array_size]()
+            {
+                growth_factor = std::max(
+                        growth_factor + 1,
+                        (Counter)(growth_factor * 2));
+                queue_size = growth_factor;
+                queue_size_ms = growth_factor;
+                // A negative value means no maximum.
+                if (parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item >= 0) {
+                    tree_search_hypergraph_number_of_operations_per_item
+                        = parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item
+                        * growth_factor;
+                }
+                if (parameters.not_anytime_tree_search_hypergraph_infinite_copies_maximum_array_size >= 0) {
+                    tree_search_hypergraph_infinite_copies_maximum_array_size
+                        = parameters.not_anytime_tree_search_hypergraph_infinite_copies_maximum_array_size
+                        * growth_factor;
+                }
+                return true;
+            };
+    } else {
+        svc_parameters.maximum_number_of_iterations
+            = parameters.not_anytime_sequential_value_correction_number_of_iterations;
+        // Stopping only ends the search, it doesn't increase the effort.
+        svc_parameters.maximum_number_of_iterations_without_improvement = -1;
+    }
+    svc_parameters.new_solution_callback = [&algorithm_formatter, &queue_size](
             const rectangleguillotine::Output& ps_output)
     {
         const SequentialValueCorrectionOutput<Instance, Solution, rectangleguillotine::Output>& pssvc_output
             = static_cast<const SequentialValueCorrectionOutput<Instance, Solution, rectangleguillotine::Output>&>(ps_output);
         std::stringstream ss;
-        ss << "SVC it " << pssvc_output.number_of_iterations;
+        ss << "SVC q " << queue_size << " it " << pssvc_output.number_of_iterations;
         algorithm_formatter.update_solution(pssvc_output.solution_pool.best(), ss.str());
     };
     sequential_value_correction<Instance, InstanceBuilder, Solution, AlgorithmFormatter, rectangleguillotine::Output>(instance, kp_solve, svc_parameters);
@@ -723,7 +708,7 @@ void optimize_column_generation(
                 = parameters.column_generation_subproblem_tree_search_maximal_spaces_queue_size;
             kp_parameters.linear_programming_solver_name = parameters.linear_programming_solver_name;
             kp_parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item
-                = parameters.not_anytime_tree_search_hypergraph_number_of_operations_per_item;
+                = parameters.column_generation_subproblem_tree_search_hypergraph_number_of_operations_per_item;
             kp_parameters.tree_search_hypergraph_maximum_number_of_states
                 = parameters.tree_search_hypergraph_maximum_number_of_states;
             // 'PricingType::Dual' calls are rare and exist to prove a bound:
@@ -734,9 +719,12 @@ void optimize_column_generation(
             // In 'Exact' mode, also solved in 'Exact' mode so that the bound
             // is actually proven. In the other modes, its work is limited as
             // in the other pricing calls (see
-            // 'not_anytime_tree_search_hypergraph_number_of_operations_per_item'):
+            // 'column_generation_subproblem_tree_search_hypergraph_number_of_operations_per_item'):
             // the bound helps, but the time is better spent finding
             // solutions.
+            // Its thresholds start at the knapsack goal: only a column
+            // reaching it is useful, and a single search finds one or proves
+            // that there is none.
             if (pricing_type == PricingType::Dual
                     && tree_search_hypergraph_supported(kp_instance)
                     && tree_search_hypergraph_number_of_states(kp_instance)
@@ -744,6 +732,7 @@ void optimize_column_generation(
                 if (parameters.optimization_mode == OptimizationMode::Exact)
                     kp_parameters.optimization_mode = OptimizationMode::Exact;
                 kp_parameters.use_tree_search_hypergraph = true;
+                kp_parameters.tree_search_hypergraph_start_at_knapsack_goal = true;
             }
             return optimize(kp_instance, kp_parameters);
         };
@@ -953,14 +942,12 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
     bool use_sequential_strips_onedimensional = parameters.use_sequential_strips_onedimensional;
     bool use_tree_search_hypergraph_infinite_copies = parameters.use_tree_search_hypergraph_infinite_copies;
     bool use_tree_search_hypergraph = parameters.use_tree_search_hypergraph;
-    bool use_sequential_single_knapsack = parameters.use_sequential_single_knapsack;
     bool use_sequential_value_correction = parameters.use_sequential_value_correction;
     bool use_dichotomic_search = parameters.use_dichotomic_search;
     bool use_column_generation = parameters.use_column_generation;
     bool use_benders_decomposition = parameters.use_benders_decomposition;
     if (instance.number_of_bins() <= 1) {
         // Disable algorithms which are not available for this objective.
-        use_sequential_single_knapsack = false;
         use_sequential_value_correction = false;
         use_dichotomic_search = false;
         use_column_generation = false;
@@ -973,7 +960,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                 && !use_tree_search_hypergraph
                 && !use_benders_decomposition) {
             // Knapsack with "high" numbers of copies (e.g. the subproblems of
-            // the sequential single knapsack and of the column generation
+            // the sequential value correction and of the column generation
             // algorithms): the dynamic programming algorithm which ignores
             // the copies. It gives a bound, and a solution which is often
             // optimal.
@@ -1067,7 +1054,6 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
         use_sequential_strips_onedimensional = false;
         // Automatic selection.
         if (!use_tree_search
-                && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
                 && !use_column_generation
                 && !use_benders_decomposition) {
@@ -1076,7 +1062,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                     * mean_number_of_items_in_bins) {
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                 } else {
                     use_sequential_value_correction = true;
                 }
@@ -1093,7 +1079,6 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
         use_sequential_strips_onedimensional = false;
         // Automatic selection.
         if (!use_tree_search
-                && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
                 && !use_column_generation
                 && !use_benders_decomposition) {
@@ -1102,7 +1087,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                     * mean_number_of_items_in_bins) {
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                 } else {
                     use_sequential_value_correction = true;
                 }
@@ -1132,7 +1117,6 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
         use_dichotomic_search = false;
         // Automatic selection.
         if (!use_tree_search
-                && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
                 && !use_sequential_strips_onedimensional
                 && !use_column_generation
@@ -1142,7 +1126,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                     * mean_number_of_items_in_bins) {
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                 } else {
                     use_sequential_value_correction = true;
                 }
@@ -1154,7 +1138,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                 use_tree_search = true;
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                 } else {
                     use_sequential_value_correction = true;
                     if (instance.objective() == Objective::BinPacking
@@ -1162,6 +1146,13 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                         use_column_generation = true;
                     }
                 }
+            }
+            // In 'Exact' mode, also run the column generation, whose
+            // bound is needed to prove the optimality.
+            if (parameters.optimization_mode == OptimizationMode::Exact
+                    && instance.objective() == Objective::BinPacking
+                    && instance.number_of_non_empty_stacks() == instance.number_of_item_types()) {
+                use_column_generation = true;
             }
         }
     } else if (is_variable_sized_bin_packing(instance.objective())) {
@@ -1178,7 +1169,6 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
         }
         // Automatic selection.
         if (!use_tree_search
-                && !use_sequential_single_knapsack
                 && !use_sequential_value_correction
                 && !use_dichotomic_search
                 && !use_column_generation
@@ -1188,7 +1178,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
                     * mean_number_of_items_in_bins) {
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                 } else {
                     use_sequential_value_correction = true;
                 }
@@ -1196,7 +1186,7 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
             } else {
                 if (mean_number_of_items_in_bins
                         > parameters.many_items_in_bins_threshold) {
-                    use_sequential_single_knapsack = true;
+                    use_sequential_value_correction = true;
                     if (instance.number_of_bin_types() > 1) {
                         use_dichotomic_search = true;
                     } else {
@@ -1216,7 +1206,6 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
         use_sequential_strips_onedimensional = false;
         use_tree_search_hypergraph_infinite_copies = false;
         use_tree_search_hypergraph = false;
-        use_sequential_single_knapsack = false;
         use_sequential_value_correction = false;
         use_dichotomic_search = false;
         use_column_generation = false;
@@ -1352,19 +1341,6 @@ packingsolver::rectangleguillotine::Output packingsolver::rectangleguillotine::o
         auto context = task_context();
         tasks.push_back([&exception_ptr, &instance, context]() {
             wrapper<decltype(&optimize_sequential_strips_onedimensional), optimize_sequential_strips_onedimensional>(
-                    exception_ptr,
-                    instance,
-                    *context.first,
-                    *context.second);
-        });
-    }
-    // Sequential single knapsack.
-    if (use_sequential_single_knapsack) {
-        exception_ptr_list.push_front(std::exception_ptr());
-        std::exception_ptr& exception_ptr = exception_ptr_list.front();
-        auto context = task_context();
-        tasks.push_back([&exception_ptr, &instance, context]() {
-            wrapper<decltype(&optimize_sequential_single_knapsack), optimize_sequential_single_knapsack>(
                     exception_ptr,
                     instance,
                     *context.first,

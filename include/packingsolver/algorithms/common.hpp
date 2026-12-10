@@ -329,16 +329,56 @@ enum class Objective
      * 'VariableSizedBinPacking'.
      */
     VariableSizedBinPackingWithLeftovers,
+    /**
+     * Variable-sized bin packing in which each distinct cutting pattern has a
+     * cost (a setup cost).
+     *
+     * Each different bin of a solution (a bin with its number of copies) is a
+     * pattern. The cutting cost of the solution is minimized: the cost of its
+     * bins plus the cost of each of its patterns (see 'BinType::pattern_cost'
+     * of each problem type). Identical bins stored separately are charged
+     * separately: grouping them is the responsibility of the algorithms.
+     * The order in which the bins are used doesn't matter. The cost of every
+     * bin type must be set explicitly.
+     *
+     * Unless an algorithm handles the pattern costs, the algorithms optimize it
+     * as 'VariableSizedBinPacking'.
+     */
+    VariableSizedBinPackingCuttingCost,
+    /**
+     * Knapsack in which the leftovers of the bins are valued (see
+     * 'LeftoverValueType').
+     *
+     * The profit of the packed items plus a refund for the leftover of each
+     * bin containing items (see 'Instance::leftover_refund' of each problem
+     * type) is maximized. A bin without items gets no refund.
+     *
+     * It is the objective of the pricing subproblems of the column
+     * generation for 'VariableSizedBinPackingWithLeftovers'.
+     */
+    KnapsackWithLeftovers,
 };
 
 /**
+ * Return 'true' iff an objective is 'Knapsack' or 'KnapsackWithLeftovers':
+ * the items don't all have to be packed.
+ */
+inline bool is_knapsack(Objective objective)
+{
+    return objective == Objective::Knapsack
+        || objective == Objective::KnapsackWithLeftovers;
+}
+
+/**
  * Return 'true' iff an objective is optimized as variable-sized bin packing:
- * 'VariableSizedBinPacking' or 'VariableSizedBinPackingWithLeftovers'.
+ * 'VariableSizedBinPacking', 'VariableSizedBinPackingWithLeftovers' or
+ * 'VariableSizedBinPackingCuttingCost'.
  */
 inline bool is_variable_sized_bin_packing(Objective objective)
 {
     return objective == Objective::VariableSizedBinPacking
-        || objective == Objective::VariableSizedBinPackingWithLeftovers;
+        || objective == Objective::VariableSizedBinPackingWithLeftovers
+        || objective == Objective::VariableSizedBinPackingCuttingCost;
 }
 
 /**
@@ -362,15 +402,55 @@ inline bool leftover_post_process_objective(Objective objective)
 
 /**
  * Get the objective of a onedimensional sub-instance built from an instance
- * of another problem type: the leftovers of the onedimensional sub-instance
- * are not those of the original instance, so
- * 'VariableSizedBinPackingWithLeftovers' becomes 'VariableSizedBinPacking'.
+ * of another problem type: the leftovers and the patterns of the
+ * onedimensional sub-instance are not those of the original instance, so
+ * 'VariableSizedBinPackingWithLeftovers' and
+ * 'VariableSizedBinPackingCuttingCost' become 'VariableSizedBinPacking'.
  */
 inline Objective onedimensional_subproblem_objective(Objective objective)
 {
-    return (objective == Objective::VariableSizedBinPackingWithLeftovers)?
+    return (objective == Objective::VariableSizedBinPackingWithLeftovers
+            || objective == Objective::VariableSizedBinPackingCuttingCost)?
         Objective::VariableSizedBinPacking:
         objective;
+}
+
+/**
+ * Get a bound on the cutting cost of the solutions of an instance with the
+ * 'VariableSizedBinPackingCuttingCost' objective from a bound on the cost of
+ * their bins: if at least one copy must be packed ('copies_min' > 0), a
+ * solution has at least one pattern, so the smallest pattern cost of the bin
+ * types is added.
+ *
+ * The algorithms which compute a bound on the cost of the bins (the bound of
+ * the 'VariableSizedBinPacking' objective) use it to update the bound on the
+ * cutting cost instead.
+ */
+template <typename Instance>
+Profit variable_sized_bin_packing_cutting_cost_bound(
+        const Instance& instance,
+        Profit bins_cost_bound)
+{
+    bool has_mandatory_copies = false;
+    for (ItemTypeId item_type_id = 0;
+            item_type_id < instance.number_of_item_types();
+            ++item_type_id) {
+        if (instance.item_type(item_type_id).copies_min > 0) {
+            has_mandatory_copies = true;
+            break;
+        }
+    }
+    if (!has_mandatory_copies || instance.number_of_bin_types() == 0)
+        return bins_cost_bound;
+    Profit pattern_cost_bound = instance.bin_type(0).pattern_cost;
+    for (BinTypeId bin_type_id = 1;
+            bin_type_id < instance.number_of_bin_types();
+            ++bin_type_id) {
+        pattern_cost_bound = (std::min)(
+                pattern_cost_bound,
+                instance.bin_type(bin_type_id).pattern_cost);
+    }
+    return bins_cost_bound + pattern_cost_bound;
 }
 
 std::istream& operator>>(

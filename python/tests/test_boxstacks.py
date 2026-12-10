@@ -1,6 +1,7 @@
 import _thread
 import csv
 import gc
+import io
 import math
 import os
 import random
@@ -656,6 +657,36 @@ def test_write(tmp_path):
     assert os.path.getsize(certificate_path) > 0
 
 
+def test_solution_read(tmp_path):
+    """A certificate written by 'Solution.write' reads back as the same solution."""
+    instance = bin_packing_instance(5)
+    output = psbs.optimize(instance, quiet_parameters())
+    certificate_path = tmp_path / "solution.csv"
+    output.solution.write(str(certificate_path))
+    for source in (str(certificate_path), certificate_path, io.StringIO(certificate_path.read_text())):
+        solution = psbs.Solution.read(instance, source)
+        assert solution.feasible()
+        assert solution.number_of_bins() == output.solution.number_of_bins()
+        assert solution.to_json() == output.solution.to_json()
+        stream = io.StringIO()
+        solution.write(stream)
+        assert stream.getvalue() == certificate_path.read_text()
+
+
+def test_solution_read_keeps_the_instance_alive(tmp_path):
+    output = psbs.optimize(bin_packing_instance(5), quiet_parameters())
+    certificate_path = str(tmp_path / "solution.csv")
+    output.solution.write(certificate_path)
+    solution = psbs.Solution.read(bin_packing_instance(5), certificate_path)
+    gc.collect()
+    assert solution.to_json() == output.solution.to_json()
+
+
+def test_solution_read_invalid_source():
+    with pytest.raises(TypeError):
+        psbs.Solution.read(bin_packing_instance(5), 0)
+
+
 def test_to_json():
     output = psbs.optimize(bin_packing_instance(5), quiet_parameters())
     json = output.to_json()
@@ -681,7 +712,6 @@ def test_parameters():
     assert parameters.tree_search_guides == [0, 1]
     parameters.not_anytime_tree_search_queue_size = 64
     assert parameters.not_anytime_tree_search_queue_size == 64
-    parameters.many_items_in_bins_threshold_2 = 32
     parameters.reduction_parameters.reduce = False
     assert not parameters.reduction_parameters.reduce
     assert parameters.reduction_parameters.merge_identical_items
@@ -749,8 +779,6 @@ def test_new_solution_callback_exception():
 
 @pytest.mark.parametrize("algorithm", [
     "use_box_bounds",
-    "use_sequential_single_knapsack",
-    "use_sequential_value_correction",
 ])
 def test_linear_programming_algorithms(algorithm):
     """The box bounds solve LPs (through 'onedimensional'), including in the
